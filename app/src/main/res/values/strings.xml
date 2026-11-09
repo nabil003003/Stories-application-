@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">StoryForge Studio</string>
+    <string name="step_script">Script &amp; Text</string>
+    <string name="step_script_ar">النص والحوار</string>
+    <string name="step_cast">Voices &amp; Cast</string>
+    <string name="step_cast_ar">الأصوات والشخصيات</string>
+    <string name="step_soundtrack">Soundtrack</string>
+    <string name="step_soundtrack_ar">الموسيقى</string>
+    <string name="step_video">Video &amp; Export</string>
+    <string name="step_video_ar">الفيديو والتصدير</string>
+</resources>

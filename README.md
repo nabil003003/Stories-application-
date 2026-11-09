@@ -1,56 +1,47 @@
-# StoryForge Studio
+# StoryForge Studio (Android)
 
-**StoryForge Studio** is a professional, local-first desktop application for Windows that converts long-form written text (up to 100k+ words, multi-character, multilingual in Arabic, English, and French) into production-grade narrated audio and vertical (9:16) video with synchronized subtitles.
-
----
-
-## The Spine
-```
-Project → Story → Scenes → Characters → Voices → Timeline → Master → Media
-```
-
----
+StoryForge Studio is an Android application built with Kotlin and Jetpack Compose for creating narrated stories, dramatic dialogue scenes, and vertical videos with neural AI voices and pure acoustic background soundtracks.
 
 ## Key Features
-- **Local-First & Offline:** Zero cloud dependency for core workflows. No subscription accounts required.
-- **Dual Audio Engines:** Fast, interactive Web Audio preview in React + authoritative 48kHz float32 master rendering via Python/FFmpeg.
-- **Envelope-Based Sidechain Ducking:** Precomputed RMS narration envelope replayed identically in frontend preview and backend master render.
-- **Arabic First-Class Support:** Text diacritization (tashkīl), bidi UI, and HarfBuzz/FriBidi/libass subtitle video burn-in.
-- **Multi-character TTS:** Chatterbox Multilingual (zero-shot cloning from licensed reference clips) with Piper ONNX fallback.
-- **Crash Recovery:** SQLite project database with write-ahead journal and resumable chunk queues.
 
----
+1. **Dual Production Modes**:
+   - **Solo Story Narration**: Single lead narrator voice for audiobooks, documentaries, and long-form storytelling.
+   - **Dialogue Cast**: Multi-character dramatic screenplay dialogue with per-character voice casting, custom roles, and scene beats.
 
-## Development Prerequisites
-- **Node.js**: v20+
-- **pnpm**: v10+ (`npm i -g pnpm`)
-- **Python**: 3.11 managed via `uv` (`pip install uv`)
-- **Rust & Cargo**: Latest stable (`rustup`)
-- **Visual Studio C++ Build Tools**
+2. **Multilingual Voice & Reading Styles**:
+   - Comprehensive catalogue of 36+ studio neural voices covering Arabic dialects (Saudi Arabia, Egypt, UAE, Morocco, Algeria, Tunisia, Lebanon, Syria, Jordan, Iraq), English (US, UK, Australia, Canada, Ireland), French (France, Canada, Belgium, Switzerland), and iconic character voices.
+   - 14 expressive reading delivery styles (Cinematic, Suspense, Urgent, Whisper, Documentary, Storybook, Emotional, etc.).
+   - 4 Voice Tone presets (Deep Baritone, Soft & Gentle, Recorded Well, Snappy Viral) with real-time pitch and pace adjustment.
 
----
+3. **Intelligent Screenplay & Prose Parser**:
+   - Auto-detects language (Arabic, English, French).
+   - Automatically cleans spoken dialogue by stripping parentheticals and stage directions.
+   - Splits paragraphs into digestible cinematic scene beats (8–15 words).
+   - Heuristic voice casting based on character names and roles.
 
-## Quick Start (Dev Mode)
-```bash
-# 1. Install dependencies
-pnpm install
+4. **Pure Acoustic Background Soundtracks**:
+   - Real bundled audio tracks: Beethoven (Moonlight Sonata, Für Elise), Tárrega (Recuerdos de la Alhambra), Spanish Romance Acoustic Guitar, Calm Reflection & Rain, Epic Tension & Suspense, Desert Mystery, and Dry Voice Only.
+   - Steady, clean volume slider (0–100%) and instant playback preview.
 
-# 2. Setup backend sidecar
-cd apps/backend
-uv sync
+5. **Vertical Video & Caption Player**:
+   - TikTok / Reels 9:16 vertical video player mockup with widescreen 16:9 option.
+   - Dynamic motion video loop catalogue across 10 curated themes (Nature, War, Love, People, Study, Food, Games, Fighting, Arguing).
+   - Multi-clip timeline sequencer with auto-distribution of unique visual clips.
+   - High-contrast gold karaoke subtitles synchronized with narration.
+   - Production video export simulator supporting 720p (Fast) and 1080p (HQ).
 
-# 3. Launch application
-cd ../..
-pnpm tauri dev
-```
+6. **SQLite Persistence with Room**:
+   - Local database storage for projects, dialogue lines, and cast definitions.
+   - Auto-saving and project management (Create, Open, Delete).
 
----
+7. **Design**:
+   - Editorial *Blanc Cassé* aesthetic: cream/alabaster canvas (`#F3EFE6`, `#F9F7F2`), deep espresso charcoal typography (`#1A1815`), antique bronze-gold accents (`#8F691B`), and forest emerald green (`#1A5435`).
+   - Seamless RTL support for Arabic.
 
-## Operational Contract & Quality Invariant
-Every commit must satisfy:
-```bash
-pnpm install && pnpm tauri dev          # app launches, no console errors
-pnpm -r typecheck && pnpm -r lint       # clean
-uv run pytest                           # green
-uv run ruff check . && uv run mypy app  # clean
-```
+## Tech Stack
+- **Framework**: Jetpack Compose (Material 3)
+- **Language**: Kotlin 2.2.10
+- **Build System**: Gradle 9.3.1 with Android Gradle Plugin 9.1.1
+- **Database**: Room Persistence Library with KSP
+- **Audio & Speech**: Android `TextToSpeech` & `MediaPlayer`
+- **Image Loading**: Coil Compose
