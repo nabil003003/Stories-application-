@@ -1,5 +1,6 @@
 """StoryForge Studio — Authoritative SQLite Database Layer
-Thread-safe, relational persistence for users, sessions, projects, characters, dialogue lines, and exports.
+Thread-safe, relational persistence for users, sessions, projects, characters, dialogue lines,
+and exports.
 Uses WAL mode, foreign keys, and parameterized queries for full SQL injection protection.
 """
 
@@ -8,9 +9,9 @@ from __future__ import annotations
 import os
 import sqlite3
 import time
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Generator
 
 # Database file location: in app data / local storage directory
 DB_DIR = Path(os.getenv("STORYFORGE_DATA_DIR", "storage"))
@@ -75,7 +76,7 @@ def init_database() -> None:
             """
         )
 
-        # 3. Projects Table
+        # 3. Projects Table (Reused for standard projects)
         cursor.execute(
             """
             CREATE TABLE IF NOT EXISTS projects (
@@ -95,7 +96,7 @@ def init_database() -> None:
             """
         )
 
-        # Migration: ensure story_mode column exists on projects
+        # Ensure story_mode column exists
         try:
             cursor.execute("ALTER TABLE projects ADD COLUMN story_mode TEXT NOT NULL DEFAULT 'dialogue';")
         except sqlite3.OperationalError:
@@ -137,6 +138,11 @@ def init_database() -> None:
             """
         )
 
+        # Additive migration: preserve delivery and visual settings on existing projects.
+        line_columns = {row[1] for row in cursor.execute("PRAGMA table_info(lines);")}
+        if "performance_json" not in line_columns:
+            cursor.execute("ALTER TABLE lines ADD COLUMN performance_json TEXT NOT NULL DEFAULT '{}';")
+
         # 6. Exports Table
         cursor.execute(
             """
@@ -162,7 +168,7 @@ def init_database() -> None:
         # Seed default local user account if no users exist
         cursor.execute("SELECT COUNT(*) as count FROM users;")
         user_count = cursor.fetchone()["count"]
-        if user_count == 0:
+        if user_count == 0 and os.getenv("STORYFORGE_HOSTED") != "1":
             now = time.time()
             from app.core.security import hash_password
 

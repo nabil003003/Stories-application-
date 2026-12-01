@@ -7,7 +7,23 @@ interface BackendConnection {
 
 let connectionCache: BackendConnection | null = null;
 
+export async function backendFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { baseUrl, token } = await resolveBackendConnection();
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", `Bearer ${token}`);
+    const response = await fetch(`${baseUrl}${path}`, { ...init, headers });
+    if (response.status !== 401 || attempt === 1) return response;
+    connectionCache = null;
+  }
+  throw new Error("Reconnect to StoryForge and retry voice playback.");
+}
+
 export async function resolveBackendConnection(): Promise<BackendConnection> {
+  if (import.meta.env.MODE === "phone") {
+    return { baseUrl: "", token: "" };
+  }
+
   if (connectionCache && connectionCache.token !== "dev-session-token-fallback") {
     return connectionCache;
   }

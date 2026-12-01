@@ -3,12 +3,13 @@ import { Play, Pause, Trash2, Mic, ChevronDown, Scissors, Split, Film } from "lu
 import { StoryLine, CharacterDef } from "../store/useStudioStore";
 import { CATALOG_VOICES } from "../services/voiceCatalog";
 import { FALLBACK_CURATED_MEDIA } from "../services/mediaService";
+import { DIALOGUE_EMOTION_PROFILES, DialogueEmotionType } from "../services/scriptParser";
 
 interface LineCardProps {
   line: StoryLine;
   idx: number;
   linesCount: number;
-  storyMode: "dialogue" | "story";
+  storyMode?: "dialogue" | "story";
   characters: CharacterDef[];
   isLinePlaying: boolean;
   isExpanded: boolean;
@@ -120,6 +121,43 @@ export function LineCard({
             </select>
           )}
 
+          {/* Contextual Emotion Tag & Quick-Selector */}
+          {storyMode === "dialogue" && (
+            <div className="flex items-center">
+              <select
+                value={line.emotion || "drama"}
+                onChange={(e) => {
+                  const emoKey = e.target.value as DialogueEmotionType;
+                  const prof = DIALOGUE_EMOTION_PROFILES[emoKey];
+                  if (prof) {
+                    onUpdate({
+                      emotion: emoKey,
+                      emotionLabel: prof.badge,
+                      style: prof.style,
+                      pitchOffset: prof.pitchOffset,
+                      rateOffset: prof.rateOffset,
+                      volumeOffset: prof.volumeOffset,
+                      mood: prof.style,
+                    });
+                  }
+                }}
+                className="text-[11px] font-bold px-2 py-0.5 rounded-full cursor-pointer transition-all border outline-none font-sans"
+                style={{
+                  background: DIALOGUE_EMOTION_PROFILES[line.emotion || "drama"]?.bgColor || "rgba(59,130,246,0.12)",
+                  color: DIALOGUE_EMOTION_PROFILES[line.emotion || "drama"]?.color || "#3b82f6",
+                  borderColor: DIALOGUE_EMOTION_PROFILES[line.emotion || "drama"]?.borderColor || "rgba(59,130,246,0.35)",
+                }}
+                title={`Detected Emotion: ${DIALOGUE_EMOTION_PROFILES[line.emotion || "drama"]?.label} (${DIALOGUE_EMOTION_PROFILES[line.emotion || "drama"]?.description})`}
+              >
+                {Object.values(DIALOGUE_EMOTION_PROFILES).map((prof) => (
+                  <option key={prof.id} value={prof.id} style={{ background: "var(--bg-elevated)", color: "var(--fg-primary)" }}>
+                    {prof.badge}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Voice Model Tag */}
           <span
             className="text-[10px] font-mono px-2 py-0.5 rounded-full font-medium"
@@ -131,6 +169,16 @@ export function LineCard({
           >
             {line.voice ? line.voice.split("-").slice(-1)[0].replace("Neural", "") : "Voice"}
           </span>
+
+          {/* Visual Cue or Stage Direction Tag */}
+          {line.visualCue && (
+            <span
+              className="text-[10px] italic px-2 py-0.5 rounded-full text-stone-400 border border-stone-700/50 max-w-[130px] truncate hidden sm:inline-block"
+              title={`Stage Direction: ${line.visualCue}`}
+            >
+              🎬 {line.visualCue}
+            </span>
+          )}
 
           {/* Assigned Video Clip Tag */}
           {line.videoId && (
@@ -297,6 +345,23 @@ export function LineCard({
                 </option>
               ))}
             </select>
+          </div>
+
+          {/* Emotional Acoustics Prosody Breakdown Chips */}
+          <div className="flex flex-wrap items-center gap-2 w-full pt-2 border-t border-stone-800/50 text-[11px]">
+            <span className="text-stone-400 font-semibold">🎙️ Emotional Delivery:</span>
+            <span className="px-2 py-0.5 rounded bg-stone-800 text-stone-300 font-mono text-[10px]">
+              Pitch: {line.pitchOffset || DIALOGUE_EMOTION_PROFILES[line.emotion || "drama"]?.pitchOffset || "0Hz"}
+            </span>
+            <span className="px-2 py-0.5 rounded bg-stone-800 text-stone-300 font-mono text-[10px]">
+              Tempo: {line.rateOffset || DIALOGUE_EMOTION_PROFILES[line.emotion || "drama"]?.rateOffset || "0%"}
+            </span>
+            <span className="px-2 py-0.5 rounded bg-stone-800 text-stone-300 font-mono text-[10px]">
+              Volume: {line.volumeOffset || DIALOGUE_EMOTION_PROFILES[line.emotion || "drama"]?.volumeOffset || "0%"}
+            </span>
+            <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 font-mono text-[10px]">
+              Style: {line.style || DIALOGUE_EMOTION_PROFILES[line.emotion || "drama"]?.style || "Cinematic"}
+            </span>
           </div>
         </div>
       )}

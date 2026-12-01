@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import { FolderGit2, Plus, ChevronRight, Trash2, Loader2, BookOpen } from "lucide-react";
 import { useStudioStore } from "../store/useStudioStore";
+import { audioEngine } from "../services/audioEngine";
 import {
   fetchProjectList,
   fetchProjectDetail,
@@ -21,6 +22,7 @@ export function ProjectsPanel({ onNewProjectClick }: ProjectsPanelProps): React.
   const setStoryTitle = useStudioStore((s) => s.setStoryTitle);
   const setStorySynopsis = useStudioStore((s) => s.setStorySynopsis);
   const setStoryMode = useStudioStore((s) => s.setStoryMode);
+  const setGenerationMode = useStudioStore((s) => s.setGenerationMode);
   const setPrimaryLang = useStudioStore((s) => s.setPrimaryLang);
   const setBackgroundTrack = useStudioStore((s) => s.setBackgroundTrack);
   const setMusicVolume = useStudioStore((s) => s.setMusicVolume);
@@ -48,17 +50,20 @@ export function ProjectsPanel({ onNewProjectClick }: ProjectsPanelProps): React.
   const handleOpenProject = async (projectId: string) => {
     try {
       const detail = await fetchProjectDetail(projectId);
+      audioEngine.stopAll();
       setActiveProjectId(detail.id);
       setStoryTitle(detail.title);
       setStorySynopsis(detail.synopsis || "");
-      setStoryMode(detail.story_mode || "dialogue");
+      const mode = detail.story_mode === "story" ? "story" : "dialogue";
+      setStoryMode(mode);
+      setGenerationMode(mode);
       setPrimaryLang(detail.language as "en" | "ar" | "fr");
-      setBackgroundTrack(detail.background_track || "beethoven_moonlight.ogg");
-      setMusicVolume(detail.music_volume ?? 30);
+      setBackgroundTrack(detail.background_track || "none");
+      setMusicVolume((detail.music_volume ?? 0.3) * 100);
 
-      if (detail.characters && detail.characters.length > 0) {
+      {
         setCharacters(
-          detail.characters.map((c, i) => ({
+          (detail.characters || []).map((c, i) => ({
             id: c.id || `c-${i}`,
             name: c.name,
             role: c.role,
@@ -71,9 +76,10 @@ export function ProjectsPanel({ onNewProjectClick }: ProjectsPanelProps): React.
         );
       }
 
-      if (detail.lines && detail.lines.length > 0) {
+      {
         setLines(
-          detail.lines.map((l, i) => ({
+          (detail.lines || []).map((l, i) => ({
+            ...l,
             id: l.id || `line-${i}`,
             speaker: l.speaker,
             voice: l.voice,
@@ -84,6 +90,15 @@ export function ProjectsPanel({ onNewProjectClick }: ProjectsPanelProps): React.
         );
       }
 
+      useStudioStore.setState({
+        past: [],
+        future: [],
+        playingLineId: null,
+        isPlaying: false,
+        isMusicPlaying: false,
+        videoSequence: detail.lines.flatMap((line) => line.videoId ? [line.videoId] : []),
+        selectedVideoId: detail.lines.find((line) => line.videoId)?.videoId || "",
+      });
       setCurrentView("studio");
       setStudioStep("script");
     } catch (err) {

@@ -2,6 +2,8 @@
  * StoryForge Studio — Story & Project Schema Specifications
  */
 
+export type GenerationMode = "dialogue" | "story";
+
 export interface ProjectManifest {
   schema_version: string;
   id: string;
@@ -10,4 +12,5 @@ export interface ProjectManifest {
   created_at: string;
   modified_at: string;
   app_version: string;
+  generation_mode?: GenerationMode;
 }

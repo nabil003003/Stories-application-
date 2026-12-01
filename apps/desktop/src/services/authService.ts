@@ -48,6 +48,11 @@ export function clearSession(): void {
   }
 }
 
+export function getAuthHeader(): Record<string, string> {
+  const session = getStoredSession();
+  return session?.token ? { Authorization: `Bearer ${session.token}` } : {};
+}
+
 export async function loginUser(loginStr: string, passwordStr: string): Promise<AuthSession> {
   const { baseUrl } = await resolveBackendConnection();
   const res = await fetch(`${baseUrl}/api/auth/login`, {

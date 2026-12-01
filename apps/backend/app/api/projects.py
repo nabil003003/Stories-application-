@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from app.core.database import get_db
 from app.core.security import get_current_user
+from app.schemas.performance import LinePerformance, performance_json, restore_line
 
 router = APIRouter(prefix="/projects", tags=["Projects"])
 
@@ -30,7 +31,7 @@ class CharacterSchema(BaseModel):
     sequence_order: int = 0
 
 
-class LineSchema(BaseModel):
+class LineSchema(LinePerformance):
     id: str | None = None
     speaker: str = Field(..., min_length=1)
     voice: str
@@ -215,8 +216,8 @@ def create_project(
             line_id = f"line-{uuid.uuid4().hex[:10]}"
             cursor.execute(
                 """
-                INSERT OR REPLACE INTO lines (id, project_id, speaker, voice, language, text, mood, sequence_order)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                INSERT INTO lines (id, project_id, speaker, voice, language, text, mood, sequence_order, performance_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     line_id,
@@ -227,10 +228,12 @@ def create_project(
                     line.text,
                     line.mood,
                     idx,
+                    performance_json(line),
                 ),
             )
             line_results.append(
                 {
+                    **line.model_dump(exclude_none=True),
                     "id": line_id,
                     "speaker": line.speaker.strip(),
                     "voice": line.voice,
@@ -294,14 +297,14 @@ def get_project(
 
         cursor.execute(
             """
-            SELECT id, speaker, voice, language, text, mood, sequence_order
+            SELECT id, speaker, voice, language, text, mood, sequence_order, performance_json
             FROM lines
             WHERE project_id = ?
             ORDER BY sequence_order ASC;
             """,
             (project_id,),
         )
-        lines = [dict(l) for l in cursor.fetchall()]
+        lines = [restore_line(dict(l)) for l in cursor.fetchall()]
 
     return {
         "id": proj["id"],
@@ -408,8 +411,8 @@ def update_project(
                 line_id = line.id or f"line-{uuid.uuid4().hex[:10]}"
                 cursor.execute(
                     """
-                    INSERT OR REPLACE INTO lines (id, project_id, speaker, voice, language, text, mood, sequence_order)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                    INSERT INTO lines (id, project_id, speaker, voice, language, text, mood, sequence_order, performance_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         line_id,
@@ -420,6 +423,7 @@ def update_project(
                         line.text,
                         line.mood,
                         idx,
+                        performance_json(line),
                     ),
                 )
 

@@ -34,6 +34,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     yield
 
+    from app.services.local_speech import shutdown_voice_worker
+    await shutdown_voice_worker()
+
     # Clean up lockfile on shutdown
     if settings.RUNTIME_FILE.exists():
         with contextlib.suppress(OSError):

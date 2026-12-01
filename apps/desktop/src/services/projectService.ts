@@ -26,6 +26,15 @@ export interface ProjectLine {
   language: "en" | "ar" | "fr";
   text: string;
   mood: string;
+  style?: string;
+  rateOffset?: string;
+  pitchOffset?: string;
+  volumeOffset?: string;
+  emotion?: "cheating" | "happy" | "drama" | "fear" | "scream" | "frustration" | "confusion";
+  emotionLabel?: string;
+  cameraShot?: "close-up" | "medium" | "over-the-shoulder" | "two-shot" | "reaction";
+  visualCue?: string;
+  videoId?: string;
   sequence_order?: number;
 }
 
@@ -115,9 +124,9 @@ export async function createNewProject(payload: {
   characters?: ProjectCharacter[];
   lines?: ProjectLine[];
 }): Promise<ProjectDetail> {
-  // Normalize music volume (0.0 to 1.0)
+  // API values are always fractions; the UI converts its percentage slider at the boundary.
   const vol = payload.music_volume !== undefined
-    ? (payload.music_volume > 1 ? payload.music_volume / 100 : payload.music_volume)
+    ? Math.max(0, Math.min(1, payload.music_volume))
     : 0.35;
 
   const res = await authFetch("/api/projects", {
@@ -147,8 +156,8 @@ export async function updateExistingProject(
   updates: Partial<ProjectDetail>
 ): Promise<ProjectDetail> {
   const normalizedUpdates = { ...updates };
-  if (normalizedUpdates.music_volume !== undefined && normalizedUpdates.music_volume > 1) {
-    normalizedUpdates.music_volume = normalizedUpdates.music_volume / 100;
+  if (normalizedUpdates.music_volume !== undefined) {
+    normalizedUpdates.music_volume = Math.max(0, Math.min(1, normalizedUpdates.music_volume));
   }
 
   const res = await authFetch(`/api/projects/${projectId}`, {
@@ -279,7 +288,9 @@ export async function downloadProjectVideo(
   aspectRatio: string = "9:16",
   burnSubtitles: boolean = true,
   timings?: LineTimingPayload[],
-  resolution: "720p" | "1080p" = "720p"
+  resolution: "720p" | "1080p" = "720p",
+  wordsPerFrame: number = 4,
+  subtitleStyle: string = "tiktok-viral"
 ): Promise<VideoExportResult> {
   const res = await authFetch(`/api/exporter/projects/${projectId}/video`, {
     method: "POST",
@@ -288,6 +299,8 @@ export async function downloadProjectVideo(
       aspect_ratio: aspectRatio,
       resolution,
       burn_subtitles: burnSubtitles,
+      words_per_frame: wordsPerFrame,
+      subtitle_style: subtitleStyle,
       timings: timings && timings.length > 0 ? timings : undefined,
     }),
   });
@@ -374,4 +387,23 @@ export async function generateAIScene(prompt: string, aspectRatio: string = "9:1
     throw new Error(err.detail || "AI scene generation failed.");
   }
   return (await res.json()) as GeneratedSceneResponse;
+}
+
+export async function batchGenerateAIScenes(
+  prompts: string[],
+  aspectRatio: string = "9:16"
+): Promise<GeneratedSceneResponse[]> {
+  const res = await authFetch("/api/media/generate-scenes-batch", {
+    method: "POST",
+    body: JSON.stringify({
+      prompts,
+      aspect_ratio: aspectRatio,
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Batch AI scenes generation failed." }));
+    throw new Error(err.detail || "Batch AI scenes generation failed.");
+  }
+  return (await res.json()) as GeneratedSceneResponse[];
 }

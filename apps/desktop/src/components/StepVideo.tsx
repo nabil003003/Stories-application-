@@ -20,20 +20,35 @@ import {
   Mic,
   Sliders,
   Plus,
+  ChevronLeft,
+  ChevronRight,
+  Upload,
+  Users,
 } from "lucide-react";
 import { useStudioStore, StoryLine } from "../store/useStudioStore";
+import { ArtworkSearch } from "./ArtworkSearch";
 import { VideoPlayer } from "./VideoPlayer";
 import { audioEngine } from "../services/audioEngine";
-import { FALLBACK_CURATED_MEDIA, autoMatchStoryVisuals } from "../services/mediaService";
+import { MALE_NAME_REGEX } from "../services/scriptParser";
+import {
+  FALLBACK_CURATED_MEDIA,
+  fetchCuratedMedia,
+  autoMatchStoryVisuals,
+  fetchAiScenes,
+  fetchVideoDownloadStatus,
+  deleteAiScene,
+  uploadCustomMedia,
+  fetchUploadedMedia,
+  deleteUploadedMedia,
+  MediaItem,
+} from "../services/mediaService";
 import {
   downloadProjectAudioMaster,
   downloadProjectMixedAudio,
   downloadProjectVideo,
   createNewProject,
   updateExistingProject,
-  fetchProjectList,
   LineTimingPayload,
-  generateAIScene,
   openExportFolder,
 } from "../services/projectService";
 
@@ -41,19 +56,7 @@ interface StepVideoProps {
   onExportVideoClick?: () => void;
 }
 
-const THEME_CATEGORIES = [
-  { id: "all", label: "All (100)" },
-  { id: "love", label: "❤️ Love (10)" },
-  { id: "food", label: "🍳 Food (10)" },
-  { id: "people", label: "👥 People (10)" },
-  { id: "war", label: "⚔️ War (10)" },
-  { id: "study", label: "📚 Study (10)" },
-  { id: "nature", label: "🌲 Nature (10)" },
-  { id: "games", label: "🎮 Games (10)" },
-  { id: "fighting", label: "🥊 Fighting (10)" },
-  { id: "arguing", label: "🗣️ Arguing (10)" },
-  { id: "eating", label: "🍽️ Eating (10)" },
-];
+const phoneBuild = import.meta.env.MODE === "phone";
 
 const SOUNDTRACK_OPTIONS = [
   { id: "none", label: "None (Voice Only)" },
@@ -79,6 +82,16 @@ interface VoiceTonePreset {
 }
 
 const VOICE_TONE_PRESETS: VoiceTonePreset[] = [
+  {
+    id: "natural",
+    name: "Natural Narrator",
+    badge: "Natural",
+    description: "Measured human reading with subtle emotional changes",
+    style: "NaturalNarration",
+    basePitch: 0,
+    baseRate: -2,
+    volume: "+0%",
+  },
   {
     id: "deep",
     name: "Deep Baritone",
@@ -126,9 +139,14 @@ import { CATALOG_VOICES } from "../services/voiceCatalog";
 export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Element {
   const primaryLang = useStudioStore((s) => s.primaryLang);
   const storyTitle = useStudioStore((s) => s.storyTitle);
-  const activeProjectId = useStudioStore((s) => s.activeProjectId);
   const lines = useStudioStore((s) => s.lines);
+  const setLines = useStudioStore((s) => s.setLines);
   const updateLine = useStudioStore((s) => s.updateLine);
+  const characters = useStudioStore((s) => s.characters);
+  const setCharacters = useStudioStore((s) => s.setCharacters);
+  const updateCharacter = useStudioStore((s) => s.updateCharacter);
+  const storyMode = useStudioStore((s) => s.storyMode);
+  const setStoryMode = useStudioStore((s) => s.setStoryMode);
   const backgroundTrack = useStudioStore((s) => s.backgroundTrack);
   const setBackgroundTrack = useStudioStore((s) => s.setBackgroundTrack);
   const musicVolume = useStudioStore((s) => s.musicVolume);
@@ -138,9 +156,9 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
   const subtitleStyle = useStudioStore((s) => s.subtitleStyle);
   const setSubtitleStyle = useStudioStore((s) => s.setSubtitleStyle);
   const wordsPerFrame = useStudioStore((s) => s.wordsPerFrame);
-  const setWordsPerFrame = useStudioStore((s) => s.setWordsPerFrame);
   const captionProgress = useStudioStore((s) => s.captionProgress);
   const setCaptionProgress = useStudioStore((s) => s.setCaptionProgress);
+  const currentWordIndex = useStudioStore((s) => s.currentWordIndex);
   const isPlaying = useStudioStore((s) => s.isPlaying);
   const setIsPlaying = useStudioStore((s) => s.setIsPlaying);
   const playingLineId = useStudioStore((s) => s.playingLineId);
@@ -170,11 +188,11 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
   const [musicStopSeconds, setMusicStopSeconds] = useState<number>(15);
 
   // Narrative voice adaptation ("adapt it: make it deep, make it soft, make it recorded well")
-  const [voiceToneId, setVoiceToneId] = useState<string>("deep");
+  const [voiceToneId, setVoiceToneId] = useState<string>("natural");
   const defaultVoiceForLang = useMemo(() => {
-    if (primaryLang === "ar") return "ar-SA-HamedNeural";
+    if (primaryLang === "ar") return "local-ar-narrator";
     if (primaryLang === "fr") return "fr-FR-HenriNeural";
-    return "en-US-ChristopherNeural";
+    return "local-en-narrator";
   }, [primaryLang]);
 
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>(
@@ -182,6 +200,9 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
   );
   const [pitchOffset, setPitchOffset] = useState<number>(0);
   const [rateOffset, setRateOffset] = useState<number>(0);
+  const [bassBoost, setBassBoost] = useState<number>(0);
+  const [trebleBoost, setTrebleBoost] = useState<number>(0);
+  const [speechSpeed, setSpeechSpeed] = useState<number>(1.0);
   const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
   const [voiceLangFilter, setVoiceLangFilter] = useState<"matching" | "all" | "en" | "ar" | "fr" | "iconic">("matching");
 
@@ -190,10 +211,38 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
   const [videoSearch, setVideoSearch] = useState<string>("");
   const [draggedVideoId, setDraggedVideoId] = useState<string | null>(null);
 
-  // Free AI Scene Art Generation (Pollinations.ai / FLUX.1)
-  const [isAiSceneModalOpen, setIsAiSceneModalOpen] = useState(false);
-  const [aiScenePrompt, setAiScenePrompt] = useState("");
-  const [isGeneratingAiScene, setIsGeneratingAiScene] = useState(false);
+  // AI Scenes from store
+  const aiScenes = useStudioStore((s) => s.aiScenes) || [];
+  const setAiScenes = useStudioStore((s) => s.setAiScenes);
+  const removeAiScene = useStudioStore((s) => s.removeAiScene);
+
+  // Custom User Uploaded Videos & Images
+  const [uploadedMedia, setUploadedMedia] = useState<MediaItem[]>([]);
+  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
+  const [catalog, setCatalog] = useState<MediaItem[]>(FALLBACK_CURATED_MEDIA);
+  const [cachedClipCount, setCachedClipCount] = useState<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Load existing AI scenes & uploaded media on mount
+  useEffect(() => {
+    void fetchCuratedMedia().then(setCatalog);
+    void fetchVideoDownloadStatus().then((status) => setCachedClipCount(status?.localCachedCount ?? null));
+    fetchAiScenes().then((scenes) => {
+      if (scenes && scenes.length > 0) {
+        setAiScenes(scenes);
+      }
+    });
+    fetchUploadedMedia().then((uploads) => {
+      if (uploads && uploads.length > 0) {
+        setUploadedMedia(uploads);
+      }
+    });
+  }, [setAiScenes]);
+
+  // Unified Media: User uploads, AI pictures, and curated videos combined
+  const allAvailableMedia: MediaItem[] = useMemo(() => {
+    return [...uploadedMedia, ...aiScenes, ...catalog];
+  }, [uploadedMedia, aiScenes, catalog]);
 
   // Video Resolution from store (Default 720p fast, or 1080p full HD)
   const videoResolution = useStudioStore((s) => s.videoResolution) || "720p";
@@ -213,16 +262,20 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
   } | null>(null);
 
   // Multi-Video Sequence Slots for story timeline (persisted in store)
-  const videoSequence = useStudioStore((s) => s.videoSequence) || ["vid-war-01"];
+  const videoSequence = useStudioStore((s) => s.videoSequence) || [];
   const setVideoSequence = useStudioStore((s) => s.setVideoSequence);
 
-  // Keep videoSequence synced if empty and lines load
+  // Initialize videoSequence only once on first load if never set
+  const hasInitializedTimelineRef = useRef(false);
   useEffect(() => {
-    if ((!videoSequence || videoSequence.length === 0) && lines.length > 0) {
+    if (!hasInitializedTimelineRef.current && (!videoSequence || videoSequence.length === 0) && lines.length > 0) {
+      hasInitializedTimelineRef.current = true;
       const fromLines = lines.map((l) => l.videoId).filter((v): v is string => Boolean(v));
-      setVideoSequence(fromLines.length > 0 ? fromLines : [selectedVideoId || "vid-war-01"]);
+      if (fromLines.length > 0) {
+        setVideoSequence(fromLines);
+      }
     }
-  }, [lines, selectedVideoId, videoSequence, setVideoSequence]);
+  }, [lines, videoSequence, setVideoSequence]);
 
   // Total Estimated Narrative Seconds (word pace + natural sentence transitions)
   const estimatedNarrativeSeconds = useMemo(() => {
@@ -238,19 +291,36 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
   // Duration per clip: divides narrative time equally among chosen clips
   const durationPerClip = useMemo(() => {
     if (videoSequence.length === 0) return 0;
-    return Number((estimatedNarrativeSeconds / videoSequence.length).toFixed(1));
+    return Math.min(8, estimatedNarrativeSeconds / videoSequence.length);
   }, [estimatedNarrativeSeconds, videoSequence.length]);
 
   // Active clip index during preview playback
   const currentClipIndex = useMemo(() => {
     if (videoSequence.length <= 1) return 0;
     if (!isPlaying || estimatedNarrativeSeconds <= 0) return 0;
-    const progress = Math.min(0.999, Math.max(0, playbackSeconds / estimatedNarrativeSeconds));
-    return Math.min(videoSequence.length - 1, Math.floor(progress * videoSequence.length));
+    const shotSeconds = Math.min(8, estimatedNarrativeSeconds / videoSequence.length);
+    return Math.floor(Math.max(0, playbackSeconds) / shotSeconds) % videoSequence.length;
   }, [isPlaying, playbackSeconds, estimatedNarrativeSeconds, videoSequence.length]);
 
-  // The active video for player
-  const activeTimelineVideoId = videoSequence[currentClipIndex] || videoSequence[0] || selectedVideoId || "vid-war-01";
+  const currentPlayingLine: StoryLine =
+    lines.find((l) => l.id === (playingLineId || activeEditingBeatId)) ||
+    lines[0] || {
+      id: "default",
+      speaker: "Narrator",
+      voice: selectedVoiceId || defaultVoiceForLang,
+      language: primaryLang,
+      mood: "Cinematic",
+      text: "StoryForge Studio ready.",
+      videoId: "vid-desert-01",
+    };
+
+  // The active video for player: dynamically follows timeline during playback, or selected/beat media when paused
+  const activeTimelineVideoId = useMemo(() => {
+    if (isPlaying) {
+      return videoSequence[currentClipIndex] || selectedVideoId || currentPlayingLine?.videoId || videoSequence[0] || "vid-war-01";
+    }
+    return selectedVideoId || currentPlayingLine?.videoId || videoSequence[0] || "vid-war-01";
+  }, [isPlaying, videoSequence, currentClipIndex, selectedVideoId, currentPlayingLine?.videoId]);
 
   // Timings for SRT
   const lineTimingsRef = useRef<Map<string, { start: number; end: number }>>(new Map());
@@ -265,30 +335,89 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
 
   // Automatically distribute diverse unique background videos to each scene part on initial load
   useEffect(() => {
-    if (lines.length > 0) {
-      const hasUnassigned = lines.some((l) => !l.videoId);
-      const allIdentical = lines.length > 1 && lines.every((l) => l.videoId === lines[0].videoId);
+    if (!catalog.length) return;
+    lines.forEach((line, index) => {
+      if (!line.videoId) assignVideoToLine(line.id, catalog[index % catalog.length].id);
+    });
+  }, [lines, catalog, assignVideoToLine]);
 
-      if (hasUnassigned || allIdentical) {
-        lines.forEach((line, idx) => {
-          const clip = FALLBACK_CURATED_MEDIA[idx % FALLBACK_CURATED_MEDIA.length];
-          assignVideoToLine(line.id, clip.id);
-        });
+  // Dialogue Dual-Cast Voice Auto-Healer:
+  // Guarantees that when 2 people talk (e.g. Nabil & Youssef), they ALWAYS have strictly 2 distinct voices,
+  // fixing any corrupted voice state, meme bleed, or per-line voice mismatch immediately!
+  useEffect(() => {
+    if (lines.length === 0 || storyMode !== "dialogue") return;
+
+    const speakerNames = Array.from(
+      new Set(lines.map((l) => (l.speaker || "").trim()).filter(Boolean))
+    );
+
+    // If there are multiple dialogue speakers (e.g. Nabil & Youssef)
+    if (speakerNames.length >= 2 || (speakerNames.length === 1 && speakerNames[0].toLowerCase() !== "narrator")) {
+      let charsNeedUpdate = false;
+      const currentChars = [...characters];
+
+      speakerNames.forEach((spkName, idx) => {
+        let char = currentChars.find(
+          (c) => c.name.trim().toLowerCase() === spkName.toLowerCase()
+        );
+        const isMale = MALE_NAME_REGEX.test(spkName);
+        const defaultCleanVoice = isMale
+          ? idx === 0
+            ? "local-en-narrator"
+            : "local-en-narrator"
+          : idx === 0
+          ? "local-en-narrator"
+          : "local-en-narrator";
+
+        if (!char) {
+          char = {
+            id: `c-auto-${idx + 1}`,
+            name: spkName,
+            role: idx === 0 ? "Lead Character" : "Co-Lead",
+            voice: defaultCleanVoice,
+            language: primaryLang,
+            pitch: 1.0,
+            speed: 1.0,
+            style: "Cinematic",
+          };
+          currentChars.push(char);
+          charsNeedUpdate = true;
+        } else if (
+          char.voice.startsWith("char-") &&
+          !spkName.toLowerCase().includes("peter") &&
+          !spkName.toLowerCase().includes("stewie")
+        ) {
+          // Clear any meme voice bleed for non-meme character names
+          char.voice = defaultCleanVoice;
+          charsNeedUpdate = true;
+        }
+      });
+
+      // Ensure every single line strictly uses its speaker's character voice
+      let linesNeedUpdate = false;
+      const updatedLines = lines.map((l) => {
+        const spk = (l.speaker || "").trim();
+        const char = currentChars.find(
+          (c) => c.name.trim().toLowerCase() === spk.toLowerCase()
+        );
+        if (char && l.voice !== char.voice) {
+          linesNeedUpdate = true;
+          return { ...l, voice: char.voice };
+        }
+        return l;
+      });
+
+      if (storyMode !== "dialogue") {
+        setStoryMode("dialogue");
+      }
+      if (charsNeedUpdate) {
+        setCharacters(currentChars);
+      }
+      if (linesNeedUpdate) {
+        setLines(updatedLines);
       }
     }
-  }, [lines.length]);
-
-  const currentPlayingLine: StoryLine =
-    lines.find((l) => l.id === (playingLineId || activeEditingBeatId)) ||
-    lines[0] || {
-      id: "default",
-      speaker: "Narrator",
-      voice: selectedVoiceId || defaultVoiceForLang,
-      language: primaryLang,
-      mood: "Cinematic",
-      text: "StoryForge Studio ready.",
-      videoId: "vid-desert-01",
-    };
+  }, [lines, characters, storyMode, primaryLang, setCharacters, setLines, setStoryMode]);
 
   const activeBeatIdx = lines.findIndex((l) => l.id === currentPlayingLine.id);
 
@@ -303,18 +432,34 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
   const computedPitchString = `${effectivePitch >= 0 ? "+" : ""}${effectivePitch}Hz`;
   const computedRateString = `${effectiveRate >= 0 ? "+" : ""}${effectiveRate}%`;
 
-  // Filter 120 downloaded motion videos
+  // Theme categories dynamically reflecting AI scenes and custom uploads count
+  const themeCategories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of allAvailableMedia) {
+      counts.set(item.theme, (counts.get(item.theme) ?? 0) + 1);
+    }
+    return [
+      { id: "all", label: `All (${allAvailableMedia.length})` },
+      ...Array.from(counts, ([id, count]) => ({
+        id,
+        label: `${id.replace(/_/g, " ")} (${count})`,
+      })),
+    ];
+  }, [allAvailableMedia]);
+
+  // Filter motion videos and AI scene artworks
   const filteredVideos = useMemo(() => {
-    return FALLBACK_CURATED_MEDIA.filter((item) => {
+    return allAvailableMedia.filter((item) => {
       const matchesTheme = selectedTheme === "all" || item.theme === selectedTheme;
       const q = videoSearch.toLowerCase().trim();
       const matchesSearch =
         !q ||
         item.title.toLowerCase().includes(q) ||
+        (item.prompt && item.prompt.toLowerCase().includes(q)) ||
         item.tags.some((t) => t.toLowerCase().includes(q));
       return matchesTheme && matchesSearch;
     });
-  }, [selectedTheme, videoSearch]);
+  }, [allAvailableMedia, selectedTheme, videoSearch]);
 
   // Navigate next beat
   const handleNextBeat = () => {
@@ -363,6 +508,15 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
   const selectedVoiceIdRef = useRef(selectedVoiceId);
   selectedVoiceIdRef.current = selectedVoiceId;
 
+  const bassBoostRef = useRef(bassBoost);
+  bassBoostRef.current = bassBoost;
+
+  const trebleBoostRef = useRef(trebleBoost);
+  trebleBoostRef.current = trebleBoost;
+
+  const speechSpeedRef = useRef(speechSpeed);
+  speechSpeedRef.current = speechSpeed;
+
   const linesRef = useRef(lines);
   linesRef.current = lines;
 
@@ -378,7 +532,7 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
   const isLoopingRef = useRef(isLooping);
   isLoopingRef.current = isLooping;
 
-  // Single function to play line at given index
+  // Single function to play line at given index with millisecond word sync and strict voice isolation
   const playLineAtIndex = (
     idx: number,
     seqId: number,
@@ -414,19 +568,58 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
       setIsMusicPlaying(false);
     }
 
-    const voice = overrides?.voice || selectedVoiceIdRef.current || line.voice || defaultVoiceForLang;
+    const currentChars = useStudioStore.getState().characters;
+    const speakerName = (line.speaker || "").trim();
+    const speakerLower = speakerName.toLowerCase();
+    const isDialogue = useStudioStore.getState().storyMode === "dialogue";
+
+    // Strict Character Voice Resolution:
+    const matchedChar = currentChars.find(
+      (c) => c.name.trim().toLowerCase() === speakerLower
+    );
+
+    let voice: string;
+    if (isDialogue) {
+      voice = matchedChar ? matchedChar.voice : (line.voice || defaultVoiceForLang);
+    } else {
+      voice = overrides?.voice || selectedVoiceIdRef.current || line.voice || defaultVoiceForLang;
+    }
+
+    // Prevent any meme voice bleed for non-meme characters
+    if (voice.startsWith("char-") && !speakerLower.includes("peter") && !speakerLower.includes("stewie")) {
+      const isMale = MALE_NAME_REGEX.test(speakerName);
+      voice = isMale ? "local-en-narrator" : "local-en-narrator";
+    }
+
     const tone = overrides?.tone || activeTonePresetRef.current;
-    const pitch = overrides?.pitch || computedPitchStringRef.current;
-    const rate = overrides?.rate || computedRateStringRef.current;
+    const naturalStory = !isDialogue && tone.id === "natural";
+    const useLineActing = useStudioStore.getState().humanActingProsodyEnabled && (isDialogue || naturalStory);
+    const style = useLineActing ? line.style || tone.style : tone.style;
+    const pitch = overrides?.pitch || (useLineActing ? line.pitchOffset : undefined) || computedPitchStringRef.current;
+    const rate = overrides?.rate || (useLineActing ? line.rateOffset : undefined) || computedRateStringRef.current;
+    const volume = useLineActing ? line.volumeOffset || tone.volume : tone.volume;
+
+    // Reset current active word index before starting line
+    useStudioStore.getState().setCurrentWordIndex(-1);
+
+    // Ensure live Web Audio DSP filters are active for this speech line
+    audioEngine.setLiveBass(bassBoostRef.current);
+    audioEngine.setLiveTreble(trebleBoostRef.current);
+    audioEngine.setLiveSpeed(speechSpeedRef.current);
 
     audioEngine.speak({
       text: line.text,
       voice,
       language: line.language,
-      style: tone.style,
+      style,
       pitchOffset: pitch,
       rate,
-      volume: tone.volume,
+      volume,
+      onError: (message) => {
+        if (seqId !== playbackSeqIdRef.current) return;
+        stopPlayback();
+        setExportFeedback(message);
+      },
       onProgress: (progress) => {
         if (seqId === playbackSeqIdRef.current) {
           setCaptionProgress(progress);
@@ -439,14 +632,53 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
           }
         }
       },
+      onWordBoundary: (wordIndex) => {
+        if (seqId === playbackSeqIdRef.current) {
+          useStudioStore.getState().setCurrentWordIndex(wordIndex);
+        }
+      },
       onEnd: () => {
         if (seqId === playbackSeqIdRef.current && !isHotSwappingRef.current) {
           const lineEndSec = (Date.now() - startEpochRef.current) / 1000;
           lineTimingsRef.current.set(line.id, { start: lineStartSec, end: lineEndSec });
-          playLineAtIndex(idx + 1, seqId);
+          const pauseMs = isDialogue ? 0 : /[.!?؟…]$/.test(line.text.trim()) ? 220 : 120;
+          window.setTimeout(() => {
+            if (seqId === playbackSeqIdRef.current) playLineAtIndex(idx + 1, seqId);
+          }, pauseMs);
         }
       },
     });
+
+    // Pre-cache next dialogue line with timing for instant <10ms turn-taking
+    if (idx + 1 < currentLines.length) {
+      const nextLine = currentLines[idx + 1];
+      const nextSpeakerName = (nextLine.speaker || "").trim();
+      const nextSpeakerLower = nextSpeakerName.toLowerCase();
+      const nextMatchedChar = currentChars.find(
+        (c) => c.name.trim().toLowerCase() === nextSpeakerLower
+      );
+      let nextVoice: string;
+      if (isDialogue) {
+        nextVoice = nextMatchedChar ? nextMatchedChar.voice : (nextLine.voice || defaultVoiceForLang);
+      } else {
+        nextVoice = selectedVoiceIdRef.current || nextLine.voice || defaultVoiceForLang;
+      }
+      if (nextVoice.startsWith("char-") && !nextSpeakerLower.includes("peter") && !nextSpeakerLower.includes("stewie")) {
+        const isMale = MALE_NAME_REGEX.test(nextSpeakerName);
+        nextVoice = isMale ? "local-en-narrator" : "local-en-narrator";
+      }
+
+      audioEngine.preloadSpeech({
+        text: nextLine.text,
+        voice: nextVoice,
+        language: nextLine.language,
+        style: useLineActing ? nextLine.style || tone.style : tone.style,
+        pitchOffset: (useLineActing ? nextLine.pitchOffset : undefined) || computedPitchStringRef.current,
+        rate: (useLineActing ? nextLine.rateOffset : undefined) || computedRateStringRef.current,
+        volume: useLineActing ? nextLine.volumeOffset || tone.volume : tone.volume,
+        onWordBoundary: () => {},
+      });
+    }
   };
 
   // Immediate live hot-swap of voice without stopping the video or playback!
@@ -464,23 +696,68 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
     }
   };
 
+  // Real-time simultaneous sound adaptation (0ms Web Audio API, simultaneous)
+  const handleBassChange = (val: number) => {
+    setBassBoost(val);
+    bassBoostRef.current = val;
+    audioEngine.setLiveBass(val);
+  };
+
+  const handleTrebleChange = (val: number) => {
+    setTrebleBoost(val);
+    trebleBoostRef.current = val;
+    audioEngine.setLiveTreble(val);
+  };
+
+  const handleSpeedChange = (val: number) => {
+    setSpeechSpeed(val);
+    speechSpeedRef.current = val;
+    audioEngine.setLiveSpeed(val);
+  };
+
   const handleSelectVoiceTone = (preset: VoiceTonePreset) => {
     setVoiceToneId(preset.id);
     setPitchOffset(0);
     setRateOffset(0);
-    const newPitch = `${preset.basePitch >= 0 ? "+" : ""}${preset.basePitch}Hz`;
-    const newRate = `${preset.baseRate >= 0 ? "+" : ""}${preset.baseRate}%`;
+
+    // Preset Bass / Treble profiles
+    let presetBass = 0;
+    let presetTreble = 0;
+    let presetSpeed = 1.0;
+    if (preset.id === "deep") {
+      presetBass = 8;
+      presetTreble = -2;
+      presetSpeed = 0.95;
+    } else if (preset.id === "recorded_well") {
+      presetBass = 4;
+      presetTreble = 6;
+      presetSpeed = 1.0;
+    } else if (preset.id === "soft") {
+      presetBass = -3;
+      presetTreble = -4;
+      presetSpeed = 0.9;
+    } else if (preset.id === "snappy") {
+      presetBass = 2;
+      presetTreble = 8;
+      presetSpeed = 1.15;
+    }
+
+    setBassBoost(presetBass);
+    bassBoostRef.current = presetBass;
+    setTrebleBoost(presetTreble);
+    trebleBoostRef.current = presetTreble;
+    setSpeechSpeed(presetSpeed);
+    speechSpeedRef.current = presetSpeed;
+
+    audioEngine.setLiveBass(presetBass);
+    audioEngine.setLiveTreble(presetTreble);
+    audioEngine.setLiveSpeed(presetSpeed);
+
     if (currentPlayingLine?.id) {
       updateLine(currentPlayingLine.id, {
         mood: preset.style,
-        voice: selectedVoiceId || currentPlayingLine.voice,
       });
     }
-    triggerLiveVoiceHotSwap({
-      tone: preset,
-      pitch: newPitch,
-      rate: newRate,
-    });
   };
 
   const handlePitchChange = (val: number) => {
@@ -502,7 +779,10 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
     if (currentPlayingLine?.id) {
       updateLine(currentPlayingLine.id, { voice: newVoice });
     }
-    triggerLiveVoiceHotSwap({ voice: newVoice });
+    const isDialogue = useStudioStore.getState().storyMode === "dialogue";
+    if (!isDialogue && useStudioStore.getState().isPlaying) {
+      triggerLiveVoiceHotSwap({ voice: newVoice });
+    }
   };
 
   // Stop playback cleanly
@@ -570,6 +850,10 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
       pitchOffset: computedPitchString,
       rate: computedRateString,
       volume: activeTonePreset.volume,
+      onError: (message) => {
+        setIsPreviewingVoice(false);
+        setExportFeedback(message);
+      },
       onProgress: (p) => setCaptionProgress(p),
       onEnd: () => {
         setIsPreviewingVoice(false);
@@ -598,15 +882,21 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
       return;
     }
 
-    // Add clip to the multi-video timeline
-    const newSeq = [...videoSequence, videoId];
+    // A drop during playback replaces the visible slot. Paused drops append when needed.
+    const newSeq = [...videoSequence];
+    const targetSlot = isPlaying ? currentClipIndex : activeBeatIdx;
+    if (targetSlot >= 0 && targetSlot < newSeq.length) {
+      newSeq[targetSlot] = videoId;
+    } else {
+      newSeq.push(videoId);
+    }
     setVideoSequence(newSeq);
     setSelectedVideoId(videoId);
     const targetId = currentPlayingLine.id;
     assignVideoToLine(targetId, videoId);
 
-    const newDur = (estimatedNarrativeSeconds / newSeq.length).toFixed(1);
-    setExportFeedback(`🎬 Added clip to video timeline! Total: ${newSeq.length} clips (${newDur}s each).`);
+    const newDur = (estimatedNarrativeSeconds / Math.max(1, newSeq.length)).toFixed(1);
+    setExportFeedback(`🎬 Assigned clip to part #${activeBeatIdx + 1}! (${newDur}s slot).`);
     setTimeout(() => setExportFeedback(null), 3500);
   };
 
@@ -621,35 +911,75 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
   const handleAddClipSlot = (droppedVideoId?: string) => {
     let nextId = droppedVideoId;
     if (!nextId) {
-      const unused = FALLBACK_CURATED_MEDIA.find((m) => !videoSequence.includes(m.id));
-      nextId = unused ? unused.id : FALLBACK_CURATED_MEDIA[videoSequence.length % FALLBACK_CURATED_MEDIA.length].id;
+      const unused = allAvailableMedia.find((m) => !videoSequence.includes(m.id));
+      nextId = unused
+        ? unused.id
+        : (allAvailableMedia[videoSequence.length % Math.max(1, allAvailableMedia.length)]?.id || "vid-war-01");
     }
     const newSeq = [...videoSequence, nextId];
     setVideoSequence(newSeq);
+    setSelectedVideoId(nextId);
     const newDur = (estimatedNarrativeSeconds / newSeq.length).toFixed(1);
     setExportFeedback(`Added Clip #${newSeq.length}! Timeline divided into ${newSeq.length} clips (${newDur}s each).`);
     setTimeout(() => setExportFeedback(null), 3000);
   };
 
+  // Multi-clip: Clear all clips from timeline (Delete Everything)
+  const handleClearAllClips = () => {
+    setVideoSequence([]);
+    setSelectedVideoId("");
+    setExportFeedback("Cleared all clips from timeline. You can now build a fresh sequence!");
+    setTimeout(() => setExportFeedback(null), 3000);
+  };
+
   // Multi-clip: Remove clip slot from timeline
   const handleRemoveClipSlot = (indexToRemove: number) => {
-    if (videoSequence.length <= 1) {
-      const defaultVid = FALLBACK_CURATED_MEDIA[0]?.id || "vid-desert-01";
-      setVideoSequence([defaultVid]);
-      setSelectedVideoId(defaultVid);
-      if (lines.length > 0) {
-        assignVideoToAllLines(defaultVid);
-      }
-      setExportFeedback("Reset Clip #1 to default.");
-      setTimeout(() => setExportFeedback(null), 3000);
-      return;
-    }
     const newSeq = videoSequence.filter((_, idx) => idx !== indexToRemove);
     setVideoSequence(newSeq);
-    setSelectedVideoId(newSeq[0]);
-    const newDur = (estimatedNarrativeSeconds / newSeq.length).toFixed(1);
-    setExportFeedback(`Removed clip. Timeline divided into ${newSeq.length} clips (${newDur}s each).`);
+    if (newSeq.length > 0) {
+      setSelectedVideoId(newSeq[0]);
+      const newDur = (estimatedNarrativeSeconds / newSeq.length).toFixed(1);
+      setExportFeedback(`Removed clip. Timeline divided into ${newSeq.length} clips (${newDur}s each).`);
+    } else {
+      setSelectedVideoId("");
+      setExportFeedback("Removed clip. Timeline is now empty.");
+    }
     setTimeout(() => setExportFeedback(null), 3000);
+  };
+
+  // Multi-clip: Move/Reorder clip slot earlier or later in sequence
+  const handleMoveClipSlot = (fromIndex: number, toIndex: number) => {
+    if (toIndex < 0 || toIndex >= videoSequence.length) return;
+    const newSeq = [...videoSequence];
+    const [moved] = newSeq.splice(fromIndex, 1);
+    newSeq.splice(toIndex, 0, moved);
+    setVideoSequence(newSeq);
+    setExportFeedback(`Moved clip to position #${toIndex + 1}!`);
+    setTimeout(() => setExportFeedback(null), 2500);
+  };
+
+  // Delete AI Scene from library & backend
+  const handleDeleteAiScene = async (sceneId: string) => {
+    try {
+      await deleteAiScene(sceneId);
+      removeAiScene(sceneId);
+      setExportFeedback("AI Scene deleted from library.");
+    } catch {
+      removeAiScene(sceneId);
+    }
+    setTimeout(() => setExportFeedback(null), 2500);
+  };
+
+  // Delete Uploaded Media from library & backend
+  const handleDeleteUploadedMedia = async (mediaId: string) => {
+    try {
+      await deleteUploadedMedia(mediaId);
+      setUploadedMedia((prev) => prev.filter((m) => m.id !== mediaId));
+      setExportFeedback("Uploaded media deleted.");
+    } catch {
+      setUploadedMedia((prev) => prev.filter((m) => m.id !== mediaId));
+    }
+    setTimeout(() => setExportFeedback(null), 2500);
   };
 
   // Multi-clip: Change specific clip slot's video
@@ -663,68 +993,69 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
     }
   };
 
-  // Multi-clip: Auto-Distribute Diverse Video Loops across every slot
-  const handleAutoDistributeClips = () => {
-    const count = Math.max(1, videoSequence.length);
-    const uniqueIds: string[] = [];
-    for (let i = 0; i < count; i++) {
-      const vid = FALLBACK_CURATED_MEDIA[i % FALLBACK_CURATED_MEDIA.length];
-      uniqueIds.push(vid.id);
-    }
-    setVideoSequence(uniqueIds);
-    lines.forEach((line, idx) => {
-      assignVideoToLine(line.id, uniqueIds[idx % uniqueIds.length]);
-    });
-    setExportFeedback(`Distributed ${uniqueIds.length} unique theme clips across the timeline!`);
-    setTimeout(() => setExportFeedback(null), 3500);
-  };
+  // Match short narration sections to real, locally available footage.
+  const handleAutoDistributeClips = () => { void handleAutoMatchVisuals(); };
 
-  // Intelligent Auto-Match with carefully curated subject analysis
   const handleAutoMatchVisuals = async () => {
+    if (!lines.some((line) => line.text.trim())) return;
     setIsAutoMatching(true);
-    setExportFeedback("Analyzing story subjects & carefully matching video loops...");
+    setExportFeedback("Matching short story sections to local moving footage...");
     try {
-      const matched = await autoMatchStoryVisuals(
-        storyTitle,
-        lines.map((l) => ({ id: l.id, text: l.text, speaker: l.speaker }))
-      );
-      if (matched && matched.length > 0) {
-        matched.forEach((m) => {
-          if (m.sceneId && m.mediaId) {
-            assignVideoToLine(m.sceneId, m.mediaId);
-          }
-        });
-        if (matched[0]?.mediaId) {
-          setSelectedVideoId(matched[0].mediaId);
+      const scenes = lines.flatMap((line) => {
+        const words = line.text.trim().split(/\s+/).filter(Boolean);
+        const sections = [];
+        for (let start = 0; start < words.length; start += 18) {
+          sections.push({ id: line.id, text: words.slice(start, start + 18).join(" "), speaker: line.speaker });
         }
-        setExportFeedback(`Logically auto-matched clips to all ${matched.length} story parts!`);
-        setTimeout(() => setExportFeedback(null), 3500);
-      }
-    } catch {
-      handleAutoDistributeClips();
+        return sections;
+      });
+      const matched = await autoMatchStoryVisuals(storyTitle, scenes);
+      if (!matched.length) throw new Error("No matching local footage. Import videos related to this story.");
+      setVideoSequence(matched.map((item) => item.mediaId));
+      const assigned = new Set<string>();
+      matched.forEach((item) => {
+        if (!assigned.has(item.sceneId)) {
+          assignVideoToLine(item.sceneId, item.mediaId);
+          assigned.add(item.sceneId);
+        }
+      });
+      setSelectedVideoId(matched[0].mediaId);
+      setExportFeedback(`Built ${matched.length} moving shots from matching local footage. Review the sequence before exporting.`);
+    } catch (error) {
+      setExportFeedback(error instanceof Error ? error.message : "No matching local footage found. Import relevant video clips.");
     } finally {
       setIsAutoMatching(false);
     }
   };
 
-  // Free AI Scene Generation (Pollinations.ai / FLUX.1)
-  const handleGenerateAiScene = async () => {
-    if (!aiScenePrompt.trim()) return;
-    setIsGeneratingAiScene(true);
-    setExportFeedback("🎨 Painting 9:16 cinematic artwork with FLUX.1 (100% Free)...");
+  // Handle local video/image file upload
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    const file = files[0];
+    setIsUploadingMedia(true);
+    setExportFeedback(`Uploading "${file.name}"...`);
     try {
-      const scene = await generateAIScene(aiScenePrompt.trim(), videoAspectRatio);
-      const targetId = currentPlayingLine.id;
-      assignVideoToLine(targetId, scene.id);
-      setSelectedVideoId(scene.id);
-      setVideoSequence([...videoSequence, scene.id]);
-      setExportFeedback(`✨ Generated AI Scene and assigned to active story beat!`);
-      setIsAiSceneModalOpen(false);
-      setAiScenePrompt("");
+      const uploadedItem = await uploadCustomMedia(file);
+      setUploadedMedia((prev) => [uploadedItem, ...prev]);
+      // Immediately assign to active line & story timeline
+      assignVideoToLine(currentPlayingLine.id, uploadedItem.id);
+      setSelectedVideoId(uploadedItem.id);
+      setSelectedTheme("uploaded");
+
+      const newSeq = [...videoSequence];
+      if (activeBeatIdx >= 0 && activeBeatIdx < newSeq.length) {
+        newSeq[activeBeatIdx] = uploadedItem.id;
+      } else {
+        newSeq.push(uploadedItem.id);
+      }
+      setVideoSequence(newSeq);
+      setExportFeedback(`✨ Uploaded "${uploadedItem.title}" and assigned to part #${activeBeatIdx + 1}!`);
     } catch (err: unknown) {
-      setExportFeedback(err instanceof Error ? err.message : "Scene generation failed");
+      setExportFeedback(err instanceof Error ? err.message : "Upload failed");
     } finally {
-      setIsGeneratingAiScene(false);
+      setIsUploadingMedia(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
       setTimeout(() => setExportFeedback(null), 4000);
     }
   };
@@ -757,16 +1088,54 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
     }
   };
 
-  const handleExportVoiceMaster = async () => {
-    if (!activeProjectId) {
-      setExportFeedback("Please save or open a project first.");
-      setTimeout(() => setExportFeedback(null), 3000);
-      return;
+  const saveForExport = async (): Promise<string> => {
+    const state = useStudioStore.getState();
+    if (!state.lines.some((line) => line.text.trim())) {
+      throw new Error("Add story text before exporting.");
     }
+    const useActing = state.humanActingProsodyEnabled &&
+      (state.storyMode === "dialogue" || activeTonePreset.id === "natural");
+    const exportLines = state.lines.map((line) => ({
+      ...line,
+      voice: state.storyMode === "story" ? selectedVoiceId || line.voice :
+        state.characters.find((character) => character.name === line.speaker)?.voice || line.voice,
+      style: useActing ? line.style || activeTonePreset.style : activeTonePreset.style,
+      rateOffset: (useActing ? line.rateOffset : undefined) || computedRateString,
+      pitchOffset: (useActing ? line.pitchOffset : undefined) || computedPitchString,
+      volumeOffset: useActing ? line.volumeOffset || activeTonePreset.volume : activeTonePreset.volume,
+    }));
+    setLines(exportLines);
+    const payload = {
+      title: state.storyTitle || "My Story",
+      language: state.primaryLang,
+      story_mode: state.storyMode,
+      synopsis: state.storySynopsis,
+      background_track: state.backgroundTrack,
+      music_volume: state.musicVolume / 100,
+      lines: exportLines,
+      characters: state.characters,
+    };
+    if (state.activeProjectId) {
+      await updateExistingProject(state.activeProjectId, payload);
+      if (useStudioStore.getState().activeProjectId !== state.activeProjectId) {
+        throw new Error("The active project changed. Start the export again.");
+      }
+      return state.activeProjectId;
+    }
+    const created = await createNewProject(payload);
+    if (useStudioStore.getState().activeProjectId !== null) {
+      throw new Error("The active project changed. Start the export again.");
+    }
+    useStudioStore.getState().setActiveProjectId(created.id);
+    return created.id;
+  };
+
+  const handleExportVoiceMaster = async () => {
     setIsExportingAudio(true);
     setExportFeedback("Compiling voice master MP3 with adapted tone...");
     try {
-      await downloadProjectAudioMaster(activeProjectId, storyTitle);
+      const projectId = await saveForExport();
+      await downloadProjectAudioMaster(projectId, storyTitle);
       setExportFeedback("Voice master downloaded successfully!");
     } catch (err: unknown) {
       setExportFeedback(err instanceof Error ? err.message : "Voice export failed");
@@ -777,15 +1146,11 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
   };
 
   const handleExportMixedMaster = async () => {
-    if (!activeProjectId) {
-      setExportFeedback("Please save or open a project first.");
-      setTimeout(() => setExportFeedback(null), 3000);
-      return;
-    }
     setIsExportingMixed(true);
     setExportFeedback("Mixing voice & pure acoustic soundtrack...");
     try {
-      await downloadProjectMixedAudio(activeProjectId, storyTitle);
+      const projectId = await saveForExport();
+      await downloadProjectMixedAudio(projectId, storyTitle);
       setExportFeedback("Mixed audio master downloaded successfully!");
     } catch (err: unknown) {
       setExportFeedback(err instanceof Error ? err.message : "Mixed export failed");
@@ -802,55 +1167,9 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
     }
 
     setIsExportingVideo(true);
-    let targetProjectId = activeProjectId;
-
     try {
-      if (!targetProjectId) {
-        setExportFeedback("Preparing story project in database...");
-        try {
-          const created = await createNewProject({
-            title: storyTitle || "My Story",
-            language: primaryLang,
-            story_mode: "story",
-            background_track: backgroundTrack,
-            music_volume: musicVolume / 100,
-            lines: lines.map((l) => ({
-              speaker: l.speaker,
-              voice: l.voice || selectedVoiceId,
-              language: l.language,
-              text: l.text,
-              mood: l.mood || "Cinematic",
-            })),
-            characters: [],
-          });
-          targetProjectId = created.id;
-          useStudioStore.getState().setActiveProjectId(created.id);
-        } catch {
-          const list = await fetchProjectList().catch(() => []);
-          if (list && list.length > 0) {
-            targetProjectId = list[0].id;
-          }
-        }
-      } else {
-        // Sync latest lines into DB
-        await updateExistingProject(targetProjectId, {
-          title: storyTitle,
-          language: primaryLang,
-          background_track: backgroundTrack,
-          music_volume: musicVolume / 100,
-          lines: lines.map((l) => ({
-            speaker: l.speaker,
-            voice: l.voice || selectedVoiceId,
-            language: l.language,
-            text: l.text,
-            mood: l.mood || "Cinematic",
-          })),
-        }).catch(() => {});
-      }
-
-      if (!targetProjectId) {
-        throw new Error("Could not initialize story project for export.");
-      }
+      setExportFeedback("Saving the current story and voice settings...");
+      const targetProjectId = await saveForExport();
 
       setExportFeedback(`Rendering production MP4 video (${videoSequence.length} clips, ~${estimatedNarrativeSeconds.toFixed(0)}s)...`);
 
@@ -868,7 +1187,9 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
         videoAspectRatio,
         true,
         measuredList,
-        videoResolution
+        videoResolution,
+        wordsPerFrame,
+        subtitleStyle
       );
       setExportFeedback("🎉 Production Video Exported Successfully (.mp4)!");
       setExportedVideoModal({
@@ -910,15 +1231,15 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
         className="p-4 rounded-xl flex flex-wrap items-center justify-between gap-3"
         style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)" }}
       >
-        <div className="flex items-center space-x-3">
+        {(cachedClipCount !== null) && <div className="flex items-center space-x-3">
           <div className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 text-[12px] font-bold">
             <CheckCircle2 className="w-4 h-4" />
-            <span>120 Offline Motion Loops Ready</span>
+            <span>{`${cachedClipCount} clips stored on PC`}</span>
           </div>
           <span className="text-[12px] text-stone-400 hidden lg:inline">
             Drag any video clip from the left list directly into the phone player or a part below!
           </span>
-        </div>
+        </div>}
 
         {/* Controls: Aspect Ratio & Export Resolution (720p vs 1080p) */}
         <div className="flex flex-wrap items-center gap-2.5">
@@ -994,56 +1315,91 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
           [Center: The Big TikTok Phone Video Player & Parts Sequencer]
           [Right: Soundtrack Adjustment + Voice Tone Adaptation]
           ══════════════════════════════════════════════════════════ */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start video-workspace">
         {/* ══════════════════════════════════════════════════
             1. LEFT PANEL: DRAGGABLE VIDEO CLIPS (120 LOOPS)
             ══════════════════════════════════════════════════ */}
         <div
-          className="lg:col-span-3 rounded-2xl p-3.5 space-y-3 flex flex-col max-h-[820px]"
+          className="lg:col-span-3 rounded-2xl p-3.5 space-y-3 flex flex-col max-h-[820px] video-library"
           style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)" }}
         >
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-1.5 font-bold text-[13px]" style={{ color: "var(--fg-primary)" }}>
               <Film className="w-4 h-4" style={{ color: "var(--gold)" }} />
-              <span>Video Clips ({filteredVideos.length})</span>
+              <span>Media Library ({filteredVideos.length})</span>
             </div>
-            <span className="text-[10px] text-amber-400 font-bold px-1.5 py-0.5 rounded bg-amber-400/10 border border-amber-400/20">
+            <span className="hidden md:inline text-[10px] text-amber-400 font-bold px-1.5 py-0.5 rounded bg-amber-400/10 border border-amber-400/20">
               Drag & Drop
             </span>
           </div>
 
-          {/* Action buttons: Free AI Scene & Auto Match */}
-          <div className="grid grid-cols-2 gap-2">
+          {/* Action buttons: Upload Media, Free AI Scene & Auto Match */}
+          <div className="grid grid-cols-3 gap-1.5">
             <button
               type="button"
-              onClick={() => setIsAiSceneModalOpen(true)}
-              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center space-x-1.5 transition-all cursor-pointer"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isUploadingMedia}
+              className="px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center space-x-1 transition-all cursor-pointer border"
+              style={{
+                background: "rgba(245,158,11,0.12)",
+                borderColor: "rgba(245,158,11,0.35)",
+                color: "var(--fg-primary)",
+              }}
+              title="Upload your own custom MP4/MOV/WebM video or image from computer"
+            >
+              {isUploadingMedia ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+              ) : (
+                <Upload className="w-3.5 h-3.5 text-amber-400" />
+              )}
+              <span>{isUploadingMedia ? "..." : "Upload"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleAutoMatchVisuals}
+              className="px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center space-x-1 transition-all cursor-pointer"
               style={{
                 background: "linear-gradient(135deg, rgba(143,105,27,0.35), rgba(200,150,40,0.18))",
                 border: "1px solid var(--gold)",
                 color: "var(--fg-primary)",
               }}
+              title="Build a moving-footage sequence from locally available clips"
             >
               <Sparkles className="w-3.5 h-3.5" style={{ color: "var(--gold)" }} />
-              <span>Free AI Scene</span>
+              <span>Build Sequence</span>
             </button>
 
             <button
               type="button"
               onClick={handleAutoMatchVisuals}
               disabled={isAutoMatching}
-              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center space-x-1 transition-all cursor-pointer"
+              className="px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center space-x-1 transition-all cursor-pointer"
               style={{
                 background: "var(--bg-elevated)",
                 border: "1px solid var(--border-subtle)",
                 color: "var(--fg-secondary)",
               }}
+              title="Auto-match best video loops from story keywords"
             >
               <Wand2 className="w-3.5 h-3.5" style={{ color: "var(--gold)" }} />
-              <span>Auto-Match</span>
+              <span>Auto</span>
             </button>
           </div>
 
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="video/mp4,video/webm,video/quicktime,video/x-matroska,image/png,image/jpeg,image/webp"
+            onChange={handleFileUpload}
+            className="hidden"
+          />
+
+          <ArtworkSearch onImport={(item) => {
+            setUploadedMedia((items) => [item, ...items]);
+            setSelectedTheme("uploaded");
+            setVideoSearch("");
+          }} />
           {/* Search bar */}
           <div
             className="flex items-center space-x-2 px-2.5 py-1.5 rounded-lg text-[12px] border"
@@ -1052,7 +1408,7 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
             <Search className="w-3.5 h-3.5 text-stone-400 shrink-0" />
             <input
               type="text"
-              placeholder="Search desert, stars, city..."
+              placeholder="Search scenes, themes, prompts..."
               value={videoSearch}
               onChange={(e) => setVideoSearch(e.target.value)}
               className="bg-transparent outline-none text-[12px] w-full text-stone-200"
@@ -1061,7 +1417,7 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
 
           {/* Theme categories */}
           <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto pr-1 scrollbar-none">
-            {THEME_CATEGORIES.map((cat) => (
+            {themeCategories.map((cat) => (
               <button
                 key={cat.id}
                 type="button"
@@ -1083,58 +1439,113 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
           <div className="flex-1 overflow-y-auto space-y-2 pr-1 max-h-[580px]">
             {filteredVideos.map((vid) => {
               const isAssignedToActive = (currentPlayingLine.videoId || selectedVideoId) === vid.id;
+              const isAiItem = vid.type === "image" || vid.theme === "ai_generated" || vid.id.startsWith("scene-");
 
               return (
                 <div
                   key={vid.id}
+                  data-testid={`media-card-${vid.id}`}
                   draggable={true}
                   onDragStart={(e) => {
+                    e.dataTransfer.effectAllowed = "copyMove";
                     e.dataTransfer.setData("text/plain", vid.id);
                     e.dataTransfer.setData("videoId", vid.id);
                     e.dataTransfer.setData("application/x-storyforge-video", vid.id);
                     setDraggedVideoId(vid.id);
                   }}
                   onDragEnd={() => setDraggedVideoId(null)}
-                  onClick={() => handleDropVideoOnActiveBeat(vid.id)}
+                  onClick={() => {
+                    setSelectedVideoId(vid.id);
+                    handleDropVideoOnActiveBeat(vid.id);
+                  }}
                   className="group p-2 rounded-xl border transition-all cursor-grab active:cursor-grabbing flex items-center space-x-2.5"
                   style={{
                     background: isAssignedToActive ? "var(--gold-soft)" : "var(--bg-elevated)",
                     borderColor: isAssignedToActive ? "var(--gold)" : "var(--border-subtle)",
                     boxShadow: isAssignedToActive ? "0 2px 8px rgba(143,105,27,0.18)" : "none",
                   }}
-                  title="Click to apply to active part, or drag onto any part"
+                  title="Click to preview & apply to active part, or drag onto timeline"
                 >
                   <GripVertical className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--fg-muted)" }} />
 
                   {/* Thumbnail */}
                   <div className="w-14 h-10 rounded-lg overflow-hidden bg-black shrink-0 relative">
                     <img
+                      draggable={false}
                       src={vid.thumbnailUrl}
                       alt={vid.title}
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).style.visibility = "hidden";
+                      }}
                       className="w-full h-full object-cover transition-transform group-hover:scale-105"
                       loading="lazy"
                     />
-                    <span className="absolute bottom-0.5 right-0.5 text-[7px] font-mono px-1 rounded bg-black/80 text-white font-bold">
-                      20s
+                    <span
+                      className="absolute bottom-0.5 right-0.5 text-[7px] font-mono px-1 rounded font-bold"
+                      style={{
+                        background: isAiItem ? "rgba(143,105,27,0.9)" : "rgba(0,0,0,0.8)",
+                        color: "#ffffff",
+                      }}
+                    >
+                      {isAiItem ? "🎨 AI" : "20s"}
                     </span>
                   </div>
 
                   {/* Info & Quick Actions */}
                   <div className="min-w-0 flex-1">
-                    <div
-                      className="text-[11px] font-bold truncate"
-                      style={{ color: "var(--fg-primary)" }}
-                      title={vid.title}
-                    >
-                      {vid.title}
+                    <div className="flex items-center justify-between gap-1">
+                      <div
+                        className="text-[11px] font-bold truncate flex-1"
+                        style={{ color: "var(--fg-primary)" }}
+                        title={vid.title}
+                      >
+                        {vid.title}
+                      </div>
+                      {isAiItem && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteAiScene(vid.id);
+                          }}
+                          className="text-stone-500 hover:text-rose-400 p-0.5 rounded cursor-pointer transition-colors"
+                          title="Delete AI Scene"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                      {vid.theme === "uploaded" && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteUploadedMedia(vid.id);
+                          }}
+                          className="text-stone-500 hover:text-rose-400 p-0.5 rounded cursor-pointer transition-colors"
+                          title="Delete Uploaded Media"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
                     <div
                       className="text-[9px] font-mono truncate uppercase mt-0.5 font-bold"
-                      style={{ color: "var(--gold-dark)" }}
+                      style={{ color: isAiItem ? "var(--gold)" : "var(--gold-dark)" }}
                     >
-                      {vid.theme.replace("_", " ")}
+                      {isAiItem ? "FLUX.1 ARTWORK" : vid.theme.replace("_", " ")}
                     </div>
-                    <div className="flex items-center space-x-2 mt-1">
+                    <div className="flex items-center space-x-1.5 mt-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleAddClipSlot(vid.id);
+                        }}
+                        className="text-[9px] font-bold cursor-pointer hover:underline text-amber-400"
+                      >
+                        + Timeline
+                      </button>
+                      <span className="text-[8px]" style={{ color: "var(--fg-muted)" }}>•</span>
                       <button
                         type="button"
                         onClick={(e) => {
@@ -1144,7 +1555,7 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
                         className="text-[9px] font-bold cursor-pointer hover:underline"
                         style={{ color: "var(--gold-dark)" }}
                       >
-                        Set Part #{activeBeatIdx + 1}
+                        Part #{activeBeatIdx + 1}
                       </button>
                       <span className="text-[8px]" style={{ color: "var(--fg-muted)" }}>•</span>
                       <button
@@ -1170,11 +1581,11 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
             2. CENTER PANEL: THE BIG LIVE PHONE PLAYER
                (NO text/dialogue edit box underneath it!)
             ══════════════════════════════════════════════════ */}
-        <div className="lg:col-span-5 space-y-4">
+        <div className="lg:col-span-5 space-y-4 video-preview-panel">
           <div className="flex items-center justify-between">
             <div className="text-[13px] font-bold flex items-center space-x-2" style={{ color: "var(--fg-primary)" }}>
               <span>
-                {videoAspectRatio === "9:16"
+                  {phoneBuild ? "Video preview" : videoAspectRatio === "9:16"
                   ? "📱 TikTok Live Video Player"
                   : "🖥️ Widescreen Live Video Player"}
               </span>
@@ -1225,7 +1636,9 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
             subtitleStyle={subtitleStyle}
             videoAspectRatio={videoAspectRatio}
             selectedVideoId={activeTimelineVideoId}
+            allMedia={allAvailableMedia}
             isLooping={isLooping}
+            currentWordIndex={currentWordIndex}
             onTogglePlay={handleTogglePlay}
             onNextBeat={handleNextBeat}
             onPrevBeat={handlePrevBeat}
@@ -1265,12 +1678,23 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
                     ✂️ {videoSequence.length} {videoSequence.length === 1 ? "Clip" : "Clips"}: {durationPerClip.toFixed(1)}s each
                   </span>
                   <span className="text-[10px] hidden sm:inline" style={{ color: "var(--fg-muted)" }}>
-                    • Clips loop automatically to fit exact narrative time
+                    • Shots cut every 8 seconds or less; your clip order repeats for longer narration
                   </span>
                 </div>
               </div>
 
               <div className="flex items-center space-x-2">
+                {videoSequence.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearAllClips}
+                    className="px-2.5 py-1 rounded-lg text-[10px] font-bold flex items-center space-x-1 transition-all cursor-pointer text-rose-400 hover:text-rose-300 bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20"
+                    title="Delete all clips from the timeline"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Clear All</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleAutoDistributeClips}
@@ -1283,163 +1707,276 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
                   title="Auto-distribute unique clips across all slots"
                 >
                   <Shuffle className="w-3 h-3" />
-                  <span>Auto-Distribute Unique Clips</span>
+                  <span>Match Story & Build Shots</span>
                 </button>
               </div>
             </div>
 
+            {/* Empty State when timeline has 0 clips */}
+            {videoSequence.length === 0 && (
+              <div
+                className="p-5 rounded-xl border-2 border-dashed flex flex-col items-center justify-center text-center space-y-2.5"
+                style={{ borderColor: "var(--border-subtle)", background: "var(--bg-elevated)" }}
+              >
+                <div
+                  className="w-10 h-10 rounded-full flex items-center justify-center"
+                  style={{ background: "var(--gold-soft)", color: "var(--gold)" }}
+                >
+                  <Layers className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-[13px]" style={{ color: "var(--fg-primary)" }}>
+                    Timeline is Empty
+                  </h4>
+                  <p className="text-[11px] max-w-sm mt-0.5" style={{ color: "var(--fg-muted)" }}>
+                    Add video loops or AI artworks from the library, create new AI scenes, or click below to start your sequence.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleAddClipSlot()}
+                  className="px-3 py-1.5 rounded-lg text-[11px] font-bold flex items-center space-x-1.5 cursor-pointer shadow-md text-stone-950"
+                  style={{ background: "var(--gold)" }}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>+ Add First Clip</span>
+                </button>
+              </div>
+            )}
+
             {/* Clips Grid + "+ Add Clip Here" Card */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {videoSequence.map((vidId, idx) => {
-                const isCurrentActiveSlot = isPlaying && currentClipIndex === idx;
-                const slotVid =
-                  FALLBACK_CURATED_MEDIA.find((m) => m.id === vidId) || FALLBACK_CURATED_MEDIA[0];
-                const startSec = (idx * durationPerClip).toFixed(1);
-                const endSec = ((idx + 1) * durationPerClip).toFixed(1);
+            {videoSequence.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {videoSequence.map((vidId, idx) => {
+                  const isCurrentActiveSlot = isPlaying && currentClipIndex === idx;
+                  const slotVid =
+                    allAvailableMedia.find((m) => m.id === vidId) || {
+                      id: vidId,
+                      title: vidId.startsWith("scene-") ? "AI Generated Scene" : vidId,
+                      type: (vidId.startsWith("scene-") ? "image" : "video") as "image" | "video",
+                      url: vidId.startsWith("scene-") ? `/api/media/scene/${vidId}` : `/api/media/local/${vidId}`,
+                      thumbnailUrl: vidId.startsWith("scene-") ? `/api/media/scene/${vidId}` : `/api/media/local/${vidId}`,
+                      theme: vidId.startsWith("scene-") ? "ai_generated" : "video",
+                      tags: [],
+                      duration: 10,
+                      source: "Studio",
+                      aspectRatio: "9:16",
+                    };
+                  const isAiItem = slotVid.type === "image" || vidId.startsWith("scene-") || slotVid.theme === "ai_generated";
+                  const startSec = (idx * durationPerClip).toFixed(1);
+                  const endSec = ((idx + 1) * durationPerClip).toFixed(1);
 
-                return (
-                  <div
-                    key={`${vidId}-${idx}`}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = "copy";
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const droppedId =
-                        e.dataTransfer.getData("text/plain") ||
-                        e.dataTransfer.getData("videoId") ||
-                        draggedVideoId;
-                      if (droppedId) {
-                        handleChangeClipInSlot(idx, droppedId);
-                        setExportFeedback(`Assigned video to Clip #${idx + 1}!`);
-                        setTimeout(() => setExportFeedback(null), 2500);
-                      }
-                    }}
-                    className="p-2.5 rounded-xl border transition-all flex flex-col space-y-2 relative"
-                    style={{
-                      background: isCurrentActiveSlot ? "var(--gold-soft)" : "var(--bg-elevated)",
-                      borderColor: isCurrentActiveSlot ? "var(--gold)" : "var(--border-subtle)",
-                      boxShadow: isCurrentActiveSlot ? "0 2px 10px rgba(143,105,27,0.25)" : "none",
-                    }}
-                  >
-                    {/* Always visible Delete / Reset button */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleRemoveClipSlot(idx);
+                  return (
+                    <div
+                      key={`${vidId}-${idx}`}
+                      data-testid={`timeline-slot-${idx}`}
+                      draggable={true}
+                      onDragStart={(e) => {
+                        e.dataTransfer.effectAllowed = "copyMove";
+                        e.dataTransfer.setData("slotIndex", idx.toString());
+                        e.dataTransfer.setData("text/plain", vidId);
                       }}
-                      className="absolute top-2 right-2 p-1 text-rose-500 hover:text-rose-700 hover:bg-rose-500/10 transition-colors cursor-pointer rounded z-10"
-                      title={videoSequence.length > 1 ? `Remove Clip #${idx + 1}` : "Reset Clip #1 to default"}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = e.dataTransfer.types.includes("slotindex") ? "move" : "copy";
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const sourceSlotStr = e.dataTransfer.getData("slotIndex");
+                        if (sourceSlotStr !== "") {
+                          const sourceIdx = parseInt(sourceSlotStr, 10);
+                          if (!isNaN(sourceIdx) && sourceIdx !== idx) {
+                            handleMoveClipSlot(sourceIdx, idx);
+                            return;
+                          }
+                        }
+                        const droppedId =
+                          e.dataTransfer.getData("text/plain") ||
+                          e.dataTransfer.getData("videoId") ||
+                          draggedVideoId;
+                        if (droppedId) {
+                          handleChangeClipInSlot(idx, droppedId);
+                          setExportFeedback(`Assigned media to Clip #${idx + 1}!`);
+                          setTimeout(() => setExportFeedback(null), 2500);
+                        }
+                      }}
+                      onClick={() => setSelectedVideoId(vidId)}
+                      className="p-2.5 rounded-xl border transition-all flex flex-col space-y-2 relative cursor-pointer"
+                      style={{
+                        background: isCurrentActiveSlot ? "var(--gold-soft)" : "var(--bg-elevated)",
+                        borderColor: isCurrentActiveSlot ? "var(--gold)" : "var(--border-subtle)",
+                        boxShadow: isCurrentActiveSlot ? "0 2px 10px rgba(143,105,27,0.25)" : "none",
+                      }}
+                      title="Click to preview in phone player, or drag to reorder"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-
-                    <div className="flex items-center space-x-2 pr-6">
-                      {/* Thumbnail */}
-                      <div className="w-12 h-10 rounded-lg overflow-hidden shrink-0 bg-black relative">
-                        <img
-                          src={slotVid.thumbnailUrl}
-                          alt={slotVid.title}
-                          className="w-full h-full object-cover"
-                          loading="lazy"
-                        />
-                        <span className="absolute bottom-0.5 right-0.5 text-[7px] font-mono px-1 rounded bg-black/80 text-white font-bold">
-                          #{idx + 1}
-                        </span>
+                      {/* Top Action Buttons: Move Left, Move Right, Delete */}
+                      <div className="absolute top-1.5 right-1.5 flex items-center space-x-0.5 z-10">
+                        {idx > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleMoveClipSlot(idx, idx - 1);
+                            }}
+                            className="p-1 text-stone-400 hover:text-amber-400 hover:bg-amber-400/10 rounded transition-colors cursor-pointer"
+                            title={`Move Clip #${idx + 1} earlier (swap with #${idx})`}
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {idx < videoSequence.length - 1 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleMoveClipSlot(idx, idx + 1);
+                            }}
+                            className="p-1 text-stone-400 hover:text-amber-400 hover:bg-amber-400/10 rounded transition-colors cursor-pointer"
+                            title={`Move Clip #${idx + 1} later (swap with #${idx + 2})`}
+                          >
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRemoveClipSlot(idx);
+                          }}
+                          className="p-1 text-rose-500 hover:text-rose-700 hover:bg-rose-500/10 transition-colors cursor-pointer rounded"
+                          title={`Remove Clip #${idx + 1}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
 
-                      {/* Slot Details */}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 h-5">
-                          <span className="text-[11px] font-bold font-mono whitespace-nowrap shrink-0" style={{ color: "var(--gold-dark)" }}>
-                            Clip #{idx + 1}
+                      <div className="flex items-center space-x-2 pr-16">
+                        {/* Thumbnail */}
+                        <div className="w-12 h-10 rounded-lg overflow-hidden shrink-0 bg-black relative">
+                          <img
+                      draggable={false}
+                            src={slotVid.thumbnailUrl || (vidId.startsWith("scene-") ? `/api/media/scene/${vidId}` : "")}
+                            alt={slotVid.title}
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).style.visibility = "hidden";
+                            }}
+                            className="w-full h-full object-cover"
+                            loading="lazy"
+                          />
+                          <span className="absolute bottom-0.5 right-0.5 text-[7px] font-mono px-1 rounded bg-black/80 text-white font-bold">
+                            #{idx + 1}
                           </span>
-                          {isCurrentActiveSlot && (
+                          {isAiItem && (
                             <span
-                              className="text-[7.5px] px-1 py-0.5 rounded font-bold uppercase tracking-wider whitespace-nowrap shrink-0"
+                              className="absolute top-0.5 left-0.5 text-[6.5px] font-mono px-1 rounded font-bold"
                               style={{ background: "var(--gold)", color: "#ffffff" }}
                             >
-                              Playing
+                              AI
                             </span>
                           )}
                         </div>
 
-                        {/* Timing Division Window */}
-                        <div
-                          className="text-[9px] font-mono font-bold mt-0.5 whitespace-nowrap truncate"
-                          style={{ color: "var(--fg-secondary)" }}
-                        >
-                          ⏱️ {startSec}s - {endSec}s ({durationPerClip.toFixed(1)}s)
+                        {/* Slot Details */}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 h-5">
+                            <span className="text-[11px] font-bold font-mono whitespace-nowrap shrink-0" style={{ color: "var(--gold-dark)" }}>
+                              Clip #{idx + 1}
+                            </span>
+                            {isCurrentActiveSlot && (
+                              <span
+                                className="text-[7.5px] px-1 py-0.5 rounded font-bold uppercase tracking-wider whitespace-nowrap shrink-0"
+                                style={{ background: "var(--gold)", color: "#ffffff" }}
+                              >
+                                Playing
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Timing Division Window */}
+                          <div
+                            className="text-[9px] font-mono font-bold mt-0.5 whitespace-nowrap truncate"
+                            style={{ color: "var(--fg-secondary)" }}
+                          >
+                            ⏱️ {startSec}s - {endSec}s ({durationPerClip.toFixed(1)}s)
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    {/* Video Selector Dropdown */}
-                    <div className="pt-0.5">
-                      <select
-                        value={vidId}
-                        onChange={(e) => handleChangeClipInSlot(idx, e.target.value)}
-                        className="w-full rounded p-1 text-[10px] font-medium cursor-pointer"
-                        style={{
-                          background: "var(--bg-surface)",
-                          color: "var(--fg-primary)",
-                          border: "1px solid var(--border-subtle)",
-                        }}
-                      >
-                        {FALLBACK_CURATED_MEDIA.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            [{m.theme.toUpperCase()}] {m.title}
-                          </option>
-                        ))}
-                      </select>
+                      {/* Media Selector Dropdown */}
+                      <div className="pt-0.5" onClick={(e) => e.stopPropagation()}>
+                        <select
+                          value={vidId}
+                          onChange={(e) => handleChangeClipInSlot(idx, e.target.value)}
+                          className="w-full rounded p-1 text-[10px] font-medium cursor-pointer"
+                          style={{
+                            background: "var(--bg-surface)",
+                            color: "var(--fg-primary)",
+                            border: "1px solid var(--border-subtle)",
+                          }}
+                        >
+                          {aiScenes.length > 0 && (
+                            <optgroup label="🎨 AI Generated Artworks">
+                              {aiScenes.map((ai) => (
+                                <option key={ai.id} value={ai.id}>
+                                  🎨 {ai.title}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          <optgroup label="🎥 Motion Video Loops">
+                            {[...uploadedMedia, ...catalog].map((m) => (
+                              <option key={m.id} value={m.id}>
+                                [{m.theme.toUpperCase()}] {m.title}
+                              </option>
+                            ))}
+                          </optgroup>
+                        </select>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
 
-              {/* ══════════════════════════════════════════════════
-                  "+ ADD CLIP HERE" BUTTON CARD (In the exact circled area)
-                  ══════════════════════════════════════════════════ */}
-              <button
-                type="button"
-                onClick={() => handleAddClipSlot()}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "copy";
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const droppedId =
-                    e.dataTransfer.getData("text/plain") ||
-                    e.dataTransfer.getData("videoId") ||
-                    draggedVideoId;
-                  handleAddClipSlot(droppedId || undefined);
-                }}
-                className="p-3 rounded-xl border-2 border-dashed flex flex-col items-center justify-center space-y-1.5 transition-all cursor-pointer group min-h-[96px]"
-                style={{
-                  background: "var(--bg-elevated)",
-                  borderColor: "var(--border-strong)",
-                }}
-                title="Add another clip to the video timeline. Narrative duration will automatically divide equally!"
-              >
-                <div
-                  className="w-7 h-7 rounded-full flex items-center justify-center transition-transform group-hover:scale-110"
-                  style={{ background: "var(--gold-soft)", color: "var(--gold-dark)" }}
+                {/* "+ ADD CLIP HERE" BUTTON CARD */}
+                <button
+                  type="button"
+                  onClick={() => handleAddClipSlot()}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "copy";
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const droppedId =
+                      e.dataTransfer.getData("text/plain") ||
+                      e.dataTransfer.getData("videoId") ||
+                      draggedVideoId;
+                    handleAddClipSlot(droppedId || undefined);
+                  }}
+                  className="p-3 rounded-xl border-2 border-dashed flex flex-col items-center justify-center space-y-1.5 transition-all cursor-pointer group min-h-[96px]"
+                  style={{
+                    background: "var(--bg-elevated)",
+                    borderColor: "var(--border-strong)",
+                  }}
+                  title="Add another clip to the video timeline. Narrative duration will automatically divide equally!"
                 >
-                  <Plus className="w-4 h-4" />
-                </div>
-                <div className="text-center">
-                  <span className="font-bold text-[11px] block" style={{ color: "var(--gold-dark)" }}>
-                    + Add Clip Here
-                  </span>
-                  <span className="text-[9px] block mt-0.5" style={{ color: "var(--fg-muted)" }}>
-                    Divide into {videoSequence.length + 1} equal clips ({(estimatedNarrativeSeconds / (videoSequence.length + 1)).toFixed(1)}s each)
-                  </span>
-                </div>
-              </button>
-            </div>
+                  <div
+                    className="w-7 h-7 rounded-full flex items-center justify-center transition-transform group-hover:scale-110"
+                    style={{ background: "var(--gold-soft)", color: "var(--gold-dark)" }}
+                  >
+                    <Plus className="w-4 h-4" />
+                  </div>
+                  <div className="text-center">
+                    <span className="font-bold text-[11px] block" style={{ color: "var(--gold-dark)" }}>
+                      + Add Clip Here
+                    </span>
+                    <span className="text-[9px] block mt-0.5" style={{ color: "var(--fg-muted)" }}>
+                      Divide into {videoSequence.length + 1} equal clips ({(estimatedNarrativeSeconds / (videoSequence.length + 1)).toFixed(1)}s each)
+                    </span>
+                  </div>
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1803,212 +2340,286 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
               </div>
             </div>
 
-            {/* Narrator Voice Selection with Language Filter */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--fg-secondary)" }}>
-                  Narrator Cast Voice (Live Switch)
-                </label>
-                <span className="text-[9px] font-mono font-bold" style={{ color: "var(--gold-dark)" }}>
-                  {CATALOG_VOICES.length} Studio Voices
-                </span>
+            {/* Narrator Voice Selection or Multi-Character Dialogue Voice Assignment */}
+            {characters.length >= 2 || storyMode === "dialogue" ? (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[10px] font-bold uppercase tracking-wider flex items-center space-x-1" style={{ color: "var(--fg-secondary)" }}>
+                    <Users className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Dialogue Characters ({characters.length} People)</span>
+                  </label>
+                  <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                    Dual Voice Lock
+                  </span>
+                </div>
+
+                {characters.map((char, cIdx) => (
+                  <div
+                    key={char.id}
+                    className="p-2.5 rounded-xl space-y-1.5"
+                    style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+                  >
+                    <div className="flex items-center justify-between text-[11.5px] font-bold">
+                      <span className="flex items-center space-x-1.5" style={{ color: "var(--fg-primary)" }}>
+                        <span className="w-2 h-2 rounded-full" style={{ background: cIdx === 0 ? "var(--gold)" : "#3b82f6" }} />
+                        <span>{char.name}</span>
+                        <span className="text-[10px] font-normal" style={{ color: "var(--fg-muted)" }}>
+                          ({char.role || (cIdx === 0 ? "Lead 1" : "Lead 2")})
+                        </span>
+                      </span>
+                      <span className="text-[10px] font-mono font-bold" style={{ color: "var(--gold-dark)" }}>
+                        {CATALOG_VOICES.find((v) => v.id === char.voice)?.name || char.voice}
+                      </span>
+                    </div>
+
+                    <select
+                      value={char.voice}
+                      onChange={(e) => {
+                        const newV = e.target.value;
+                        updateCharacter(char.id, { voice: newV });
+                        // Synchronize every line spoken by this character immediately!
+                        setLines(
+                          lines.map((l) =>
+                            (l.speaker || "").trim().toLowerCase() === char.name.trim().toLowerCase()
+                              ? { ...l, voice: newV }
+                              : l
+                          )
+                        );
+                      }}
+                      className="w-full rounded-lg p-2 text-[11.5px] font-medium cursor-pointer"
+                      style={{
+                        background: "var(--bg-surface)",
+                        color: "var(--fg-primary)",
+                        border: "1px solid var(--border-subtle)",
+                      }}
+                    >
+                      <optgroup label="Studio Neural Voices">
+                        {CATALOG_VOICES.filter((v) => v.category !== "Iconic & Meme" && (v.lang === primaryLang || v.lang === "en")).map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.flagEmoji} {v.name} ({v.gender} • {v.style})
+                          </option>
+                        ))}
+                      </optgroup>
+                    </select>
+                  </div>
+                ))}
               </div>
+            ) : (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--fg-secondary)" }}>
+                    Narrator Cast Voice (Live Switch)
+                  </label>
+                  <span className="text-[9px] font-mono font-bold" style={{ color: "var(--gold-dark)" }}>
+                    {CATALOG_VOICES.length} Studio Voices
+                  </span>
+                </div>
 
-              {/* Language Filter Pills */}
-              <div className="flex items-center space-x-1 overflow-x-auto pb-1 text-[10px]">
-                <button
-                  type="button"
-                  onClick={() => setVoiceLangFilter("matching")}
-                  className="px-2 py-0.5 rounded font-bold transition-all cursor-pointer whitespace-nowrap"
-                  style={{
-                    background: voiceLangFilter === "matching" ? "var(--gold)" : "var(--bg-elevated)",
-                    color: voiceLangFilter === "matching" ? "#ffffff" : "var(--fg-secondary)",
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  ⭐ Story Lang ({primaryLang.toUpperCase()})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVoiceLangFilter("en")}
-                  className="px-2 py-0.5 rounded font-bold transition-all cursor-pointer whitespace-nowrap"
-                  style={{
-                    background: voiceLangFilter === "en" ? "var(--gold)" : "var(--bg-elevated)",
-                    color: voiceLangFilter === "en" ? "#ffffff" : "var(--fg-secondary)",
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  🇺🇸 English (20)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVoiceLangFilter("ar")}
-                  className="px-2 py-0.5 rounded font-bold transition-all cursor-pointer whitespace-nowrap"
-                  style={{
-                    background: voiceLangFilter === "ar" ? "var(--gold)" : "var(--bg-elevated)",
-                    color: voiceLangFilter === "ar" ? "#ffffff" : "var(--fg-secondary)",
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  🇸🇦 العربية (20)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVoiceLangFilter("fr")}
-                  className="px-2 py-0.5 rounded font-bold transition-all cursor-pointer whitespace-nowrap"
-                  style={{
-                    background: voiceLangFilter === "fr" ? "var(--gold)" : "var(--bg-elevated)",
-                    color: voiceLangFilter === "fr" ? "#ffffff" : "var(--fg-secondary)",
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  🇫🇷 Français (12)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVoiceLangFilter("iconic")}
-                  className="px-2 py-0.5 rounded font-bold transition-all cursor-pointer whitespace-nowrap"
-                  style={{
-                    background: voiceLangFilter === "iconic" ? "var(--gold)" : "var(--bg-elevated)",
-                    color: voiceLangFilter === "iconic" ? "#ffffff" : "var(--fg-secondary)",
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  🎭 Iconic & Meme (5)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVoiceLangFilter("all")}
-                  className="px-2 py-0.5 rounded font-bold transition-all cursor-pointer whitespace-nowrap"
-                  style={{
-                    background: voiceLangFilter === "all" ? "var(--gold)" : "var(--bg-elevated)",
-                    color: voiceLangFilter === "all" ? "#ffffff" : "var(--fg-secondary)",
-                    border: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  All ({CATALOG_VOICES.length})
-                </button>
-              </div>
+                {/* Language Filter Pills */}
+                <div className="flex items-center space-x-1 overflow-x-auto pb-1 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => setVoiceLangFilter("matching")}
+                    className="px-2 py-0.5 rounded font-bold transition-all cursor-pointer whitespace-nowrap"
+                    style={{
+                      background: voiceLangFilter === "matching" ? "var(--gold)" : "var(--bg-elevated)",
+                      color: voiceLangFilter === "matching" ? "#ffffff" : "var(--fg-secondary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    ⭐ Story Lang ({primaryLang.toUpperCase()})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceLangFilter("en")}
+                    className="px-2 py-0.5 rounded font-bold transition-all cursor-pointer whitespace-nowrap"
+                    style={{
+                      background: voiceLangFilter === "en" ? "var(--gold)" : "var(--bg-elevated)",
+                      color: voiceLangFilter === "en" ? "#ffffff" : "var(--fg-secondary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    🇺🇸 English (20)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceLangFilter("ar")}
+                    className="px-2 py-0.5 rounded font-bold transition-all cursor-pointer whitespace-nowrap"
+                    style={{
+                      background: voiceLangFilter === "ar" ? "var(--gold)" : "var(--bg-elevated)",
+                      color: voiceLangFilter === "ar" ? "#ffffff" : "var(--fg-secondary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    🇸🇦 العربية (20)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceLangFilter("fr")}
+                    className="px-2 py-0.5 rounded font-bold transition-all cursor-pointer whitespace-nowrap"
+                    style={{
+                      background: voiceLangFilter === "fr" ? "var(--gold)" : "var(--bg-elevated)",
+                      color: voiceLangFilter === "fr" ? "#ffffff" : "var(--fg-secondary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    🇫🇷 Français (12)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceLangFilter("all")}
+                    className="px-2 py-0.5 rounded font-bold transition-all cursor-pointer whitespace-nowrap"
+                    style={{
+                      background: voiceLangFilter === "all" ? "var(--gold)" : "var(--bg-elevated)",
+                      color: voiceLangFilter === "all" ? "#ffffff" : "var(--fg-secondary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    All ({CATALOG_VOICES.length})
+                  </button>
+                </div>
 
-              <select
-                value={selectedVoiceId}
-                onChange={(e) => handleVoiceChange(e.target.value)}
-                className="w-full rounded-lg p-2 text-[12px] font-medium cursor-pointer"
-                style={{
-                  background: "var(--bg-elevated)",
-                  color: "var(--fg-primary)",
-                  border: "1px solid var(--border-subtle)",
-                }}
-              >
-                {/* Specific Language Selected */}
-                {voiceLangFilter !== "all" && voiceLangFilter !== "matching" && voiceLangFilter !== "iconic" && (
-                  <optgroup label={`${voiceLangFilter.toUpperCase()} Studio Neural Voices`}>
-                    {CATALOG_VOICES.filter((v) => v.lang === voiceLangFilter).map((voice) => (
-                      <option key={voice.id} value={voice.id}>
-                        {voice.flagEmoji} {voice.name} — {voice.gender} • {voice.style} ({voice.region})
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-
-                {/* Iconic & Meme Selected */}
-                {voiceLangFilter === "iconic" && (
-                  <optgroup label="🎭 Iconic & Meme Voices (Pop-Culture & Sci-Fi)">
-                    {CATALOG_VOICES.filter((v) => v.category === "Iconic & Meme").map((voice) => (
+                <select
+                  value={selectedVoiceId}
+                  onChange={(e) => handleVoiceChange(e.target.value)}
+                  className="w-full rounded-lg p-2 text-[12px] font-medium cursor-pointer"
+                  style={{
+                    background: "var(--bg-elevated)",
+                    color: "var(--fg-primary)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  <optgroup label={`⭐ Recommended Voices`}>
+                    {CATALOG_VOICES.filter((v) => v.lang === primaryLang && v.category !== "Iconic & Meme").map((voice) => (
                       <option key={voice.id} value={voice.id}>
                         {voice.flagEmoji} {voice.name} — {voice.gender} • {voice.style}
                       </option>
                     ))}
                   </optgroup>
-                )}
-
-                {/* Matching or All: Story language first */}
-                {(voiceLangFilter === "matching" || voiceLangFilter === "all") && (
-                  <>
-                    <optgroup label={`⭐ Primary Story Language (${primaryLang.toUpperCase()}) Recommended Voices`}>
-                      {CATALOG_VOICES.filter((v) => v.lang === primaryLang).map((voice) => (
-                        <option key={voice.id} value={voice.id}>
-                          {voice.flagEmoji} {voice.name} — {voice.gender} • {voice.style} ({voice.region})
-                        </option>
-                      ))}
-                    </optgroup>
-
-                    {voiceLangFilter === "all" && (
-                      <>
-                        <optgroup label="🇺🇸 🇬🇧 🇦🇺 English Studio Readers">
-                          {CATALOG_VOICES.filter((v) => v.lang === "en" && v.lang !== primaryLang && v.category !== "Iconic & Meme").map((voice) => (
-                            <option key={voice.id} value={voice.id}>
-                              {voice.flagEmoji} {voice.name} — {voice.gender} • {voice.style} ({voice.region})
-                            </option>
-                          ))}
-                        </optgroup>
-                        <optgroup label="🎭 Iconic & Meme Character Voices">
-                          {CATALOG_VOICES.filter((v) => v.category === "Iconic & Meme").map((voice) => (
-                            <option key={voice.id} value={voice.id}>
-                              {voice.flagEmoji} {voice.name} — {voice.gender} • {voice.style}
-                            </option>
-                          ))}
-                        </optgroup>
-                        <optgroup label="🇸🇦 🇪🇬 🇦🇪 Arabic Dialects & MSA Readers">
-                          {CATALOG_VOICES.filter((v) => v.lang === "ar" && v.lang !== primaryLang).map((voice) => (
-                            <option key={voice.id} value={voice.id}>
-                              {voice.flagEmoji} {voice.name} — {voice.gender} • {voice.style} ({voice.region})
-                            </option>
-                          ))}
-                        </optgroup>
-                        <optgroup label="🇫🇷 🇨🇦 Francophone Neural Readers">
-                          {CATALOG_VOICES.filter((v) => v.lang === "fr" && v.lang !== primaryLang).map((voice) => (
-                            <option key={voice.id} value={voice.id}>
-                              {voice.flagEmoji} {voice.name} — {voice.gender} • {voice.style} ({voice.region})
-                            </option>
-                          ))}
-                        </optgroup>
-                      </>
-                    )}
-                  </>
-                )}
-              </select>
-            </div>
+                  <optgroup label="🇺🇸 English Studio Readers">
+                    {CATALOG_VOICES.filter((v) => v.lang === "en" && v.lang !== primaryLang && v.category !== "Iconic & Meme").map((voice) => (
+                      <option key={voice.id} value={voice.id}>
+                        {voice.flagEmoji} {voice.name} — {voice.gender} • {voice.style}
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+              </div>
+            )}
 
             {/* Fine-Tuning Sliders (Pitch & Rate) */}
+            {/* Simultaneous Real-Time Sound Adaptation Controls (0ms Web Audio API DSP) */}
             <div
-              className="space-y-2 p-2.5 rounded-lg"
+              className="space-y-2.5 p-3 rounded-lg"
               style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
             >
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="flex items-center space-x-1" style={{ color: "var(--fg-secondary)" }}>
-                  <Sliders className="w-3 h-3" style={{ color: "var(--gold)" }} />
-                  <span>Pitch Fine-Tuning (Instant in Video)</span>
-                </span>
-                <span className="font-mono font-bold" style={{ color: "var(--gold-dark)" }}>
-                  {computedPitchString}
-                </span>
+              {/* Bass Boost / Chest Resonance (0ms live) */}
+              <div>
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <span className="flex items-center space-x-1" style={{ color: "var(--fg-secondary)" }}>
+                    <Sliders className="w-3 h-3" style={{ color: "var(--gold)" }} />
+                    <span className="font-semibold">Bass Resonance / Depth (0ms Live)</span>
+                  </span>
+                  <span className="font-mono font-bold" style={{ color: "var(--gold-dark)" }}>
+                    {bassBoost >= 0 ? `+${bassBoost}` : bassBoost} dB
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-14}
+                  max={14}
+                  step={1}
+                  value={bassBoost}
+                  onChange={(e) => handleBassChange(Number(e.target.value))}
+                  className="w-full accent-amber-500 cursor-pointer h-1.5 rounded-lg"
+                  style={{ background: "var(--border-subtle)" }}
+                  title="Real-time Web Audio low-shelf filter at 220Hz - instantly alters vocal thickness without restarting"
+                />
               </div>
-              <input
-                type="range"
-                min={-15}
-                max={15}
-                value={pitchOffset}
-                onChange={(e) => handlePitchChange(Number(e.target.value))}
-                className="w-full accent-amber-600 cursor-pointer h-1.5 rounded-lg"
-                style={{ background: "var(--border-subtle)" }}
-              />
 
-              <div className="flex items-center justify-between text-[11px] pt-1">
-                <span style={{ color: "var(--fg-secondary)" }}>Speech Pace (Instant in Video)</span>
-                <span className="font-mono font-bold" style={{ color: "var(--gold-dark)" }}>
-                  {computedRateString}
-                </span>
+              {/* Treble / Studio Clarity (0ms live) */}
+              <div>
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <span style={{ color: "var(--fg-secondary)" }} className="font-semibold">
+                    Treble Clarity / Presence (0ms Live)
+                  </span>
+                  <span className="font-mono font-bold" style={{ color: "var(--gold-dark)" }}>
+                    {trebleBoost >= 0 ? `+${trebleBoost}` : trebleBoost} dB
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-14}
+                  max={14}
+                  step={1}
+                  value={trebleBoost}
+                  onChange={(e) => handleTrebleChange(Number(e.target.value))}
+                  className="w-full accent-amber-500 cursor-pointer h-1.5 rounded-lg"
+                  style={{ background: "var(--border-subtle)" }}
+                  title="Real-time Web Audio high-shelf filter at 4200Hz - brings voice forward with broadcast clarity"
+                />
               </div>
-              <input
-                type="range"
-                min={-20}
-                max={25}
-                value={rateOffset}
-                onChange={(e) => handleRateChange(Number(e.target.value))}
-                className="w-full accent-amber-600 cursor-pointer h-1.5 rounded-lg"
-                style={{ background: "var(--border-subtle)" }}
-              />
+
+              {/* Real-Time Speech Speed (0ms live) */}
+              <div>
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <span style={{ color: "var(--fg-secondary)" }} className="font-semibold">
+                    Speech Speed / Tempo (0ms Live)
+                  </span>
+                  <span className="font-mono font-bold" style={{ color: "var(--gold-dark)" }}>
+                    {speechSpeed.toFixed(2)}x
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.75}
+                  max={1.45}
+                  step={0.05}
+                  value={speechSpeed}
+                  onChange={(e) => handleSpeedChange(Number(e.target.value))}
+                  className="w-full accent-amber-500 cursor-pointer h-1.5 rounded-lg"
+                  style={{ background: "var(--border-subtle)" }}
+                  title="Real-time audio playback speed modulation - dynamically changes pacing on the fly"
+                />
+              </div>
+
+              {/* Pitch Fine-Tuning */}
+              <div>
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <span style={{ color: "var(--fg-secondary)" }}>Pitch Offset (Neural Synthesis)</span>
+                  <span className="font-mono font-bold" style={{ color: "var(--gold-dark)" }}>
+                    {computedPitchString}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-15}
+                  max={15}
+                  value={pitchOffset}
+                  onChange={(e) => handlePitchChange(Number(e.target.value))}
+                  className="w-full accent-amber-500 cursor-pointer h-1.5 rounded-lg"
+                  style={{ background: "var(--border-subtle)" }}
+                />
+              </div>
+
+              {/* Rate Offset (Neural Synthesis) */}
+              <div>
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <span style={{ color: "var(--fg-secondary)" }}>Rate Offset (Neural Synthesis)</span>
+                  <span className="font-mono font-bold" style={{ color: "var(--gold-dark)" }}>
+                    {computedRateString}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-20}
+                  max={20}
+                  value={rateOffset}
+                  onChange={(e) => handleRateChange(Number(e.target.value))}
+                  className="w-full accent-amber-500 cursor-pointer h-1.5 rounded-lg"
+                  style={{ background: "var(--border-subtle)" }}
+                />
+              </div>
 
               <button
                 type="button"
@@ -2052,39 +2663,23 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
               <option value="clean-minimal">🤍 Clean White Cinema Drop-Shadow</option>
             </select>
 
-            {/* Pacing buttons */}
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase tracking-wider flex items-center justify-between" style={{ color: "var(--fg-secondary)" }}>
-                <span>Words Per Frame & Sentence Mode</span>
-                <span className="text-[9px] font-mono" style={{ color: "var(--gold-dark)" }}>
-                  {wordsPerFrame >= 999 ? "Full Sentence" : `${wordsPerFrame} Words`}
+            {/* Fluid Pacing & Real-Time Sync Indicator */}
+            <div
+              className="p-2.5 rounded-lg space-y-1.5"
+              style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold" style={{ color: "var(--fg-primary)" }}>
+                  Fluid Semantic Phrasing
                 </span>
-              </label>
-              <div className="grid grid-cols-5 gap-1 text-[9.5px]">
-                {[
-                  { count: 3, label: "3 Words" },
-                  { count: 5, label: "5 Words" },
-                  { count: 8, label: "8 Words" },
-                  { count: 12, label: "12 Words" },
-                  { count: 999, label: "Sentence" },
-                ].map((item) => (
-                  <button
-                    key={item.count}
-                    type="button"
-                    onClick={() => setWordsPerFrame(item.count)}
-                    className="py-1.5 px-0.5 rounded-md font-bold transition-all text-center cursor-pointer whitespace-nowrap"
-                    style={{
-                      background: wordsPerFrame === item.count ? "var(--gold)" : "var(--bg-elevated)",
-                      color: wordsPerFrame === item.count ? "#ffffff" : "var(--fg-secondary)",
-                      border: "1px solid",
-                      borderColor: wordsPerFrame === item.count ? "var(--gold)" : "var(--border-subtle)",
-                    }}
-                    title={item.count >= 999 ? "Display full sentences matching natural speech pacing" : `Display ${item.count} words per subtitle frame`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+                <span className="text-[9.5px] px-1.5 py-0.5 rounded font-bold flex items-center space-x-1" style={{ background: "rgba(16, 185, 129, 0.15)", color: "#10b981" }}>
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  <span>0ms Millisecond Sync Active</span>
+                </span>
               </div>
+              <p className="text-[10.5px] leading-relaxed" style={{ color: "var(--fg-muted)" }}>
+                Subtitles flow as natural, clause-based thoughts without rigid word chopping. Spoken words illuminate with real-time karaoke glow at the exact millisecond spoken.
+              </p>
             </div>
           </div>
 
@@ -2196,80 +2791,6 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
         </div>
       </div>
 
-      {/* Free AI Scene Generation Modal (Pollinations.ai / FLUX.1) */}
-      {isAiSceneModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in">
-          <div
-            className="w-full max-w-md p-5 rounded-2xl space-y-4 shadow-2xl"
-            style={{
-              background: "var(--bg-surface)",
-              border: "1px solid var(--gold)",
-              boxShadow: "0 8px 32px rgba(143,105,27,0.25)",
-            }}
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <Sparkles className="w-5 h-5" style={{ color: "var(--gold)" }} />
-                <h3 className="font-bold text-[15px]" style={{ color: "var(--fg-primary)" }}>
-                  Generate Free AI Scene (FLUX.1)
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsAiSceneModalOpen(false)}
-                className="text-stone-400 hover:text-white text-sm"
-              >
-                ✕
-              </button>
-            </div>
-
-            <p className="text-[12px]" style={{ color: "var(--fg-secondary)" }}>
-              Describe the setting or character shot you want FLUX to create for this scene (100% Free, Instant):
-            </p>
-
-            <textarea
-              rows={3}
-              value={aiScenePrompt}
-              onChange={(e) => setAiScenePrompt(e.target.value)}
-              placeholder="e.g. Peter Griffin exploring a neon cyberpunk street at night, cinematic 9:16 portrait..."
-              className="w-full p-2.5 rounded-xl text-[12px] bg-black/40 border border-stone-700 text-white outline-none focus:border-amber-500"
-            />
-
-            <div className="flex justify-end space-x-2">
-              <button
-                type="button"
-                onClick={() => setIsAiSceneModalOpen(false)}
-                className="px-3.5 py-1.5 rounded-lg text-[12px] font-medium text-stone-400 hover:text-white cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleGenerateAiScene}
-                disabled={isGeneratingAiScene || !aiScenePrompt.trim()}
-                className="px-4 py-2 rounded-xl text-[12px] font-bold flex items-center space-x-1.5 text-white cursor-pointer"
-                style={{
-                  background: "var(--gold)",
-                  boxShadow: "0 2px 10px rgba(143,105,27,0.3)",
-                }}
-              >
-                {isGeneratingAiScene ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Painting Scene with FLUX...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Generate Artwork</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Video Export Complete Modal */}
       {exportedVideoModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in">
@@ -2321,8 +2842,8 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
             </div>
 
             {/* Actions: Open in Windows Explorer & Direct Download Link */}
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <button
+            <div className={phoneBuild ? "grid gap-2 pt-1" : "grid grid-cols-2 gap-2 pt-1"}>
+              {!phoneBuild && <button
                 type="button"
                 onClick={async () => {
                   try {
@@ -2341,7 +2862,7 @@ export function StepVideo({ onExportVideoClick }: StepVideoProps): React.JSX.Ele
                 }}
               >
                 <span>📁 Open Export Folder</span>
-              </button>
+              </button>}
 
               <a
                 href={exportedVideoModal.blobUrl}

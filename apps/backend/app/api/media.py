@@ -6,7 +6,16 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
@@ -19,7 +28,27 @@ STORAGE_DIR = Path(__file__).resolve().parent.parent.parent / "storage" / "media
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 
 # Media catalog path (JSON file — update this to add/change videos without touching code)
-CATALOG_PATH = Path(__file__).resolve().parent.parent.parent / "storage" / "media_catalog.json"
+CATALOG_PATH = Path(__file__).resolve().parents[3] / "desktop/src/services/curatedCatalog.json"
+UPLOADED_MEDIA_PATH = Path(__file__).resolve().parent.parent.parent / "storage" / "uploaded_media.json"
+
+def _load_uploaded_media() -> list[dict[str, Any]]:
+    try:
+        if UPLOADED_MEDIA_PATH.exists():
+            with open(UPLOADED_MEDIA_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    return data
+    except Exception as e:
+        print(f"[Media] Warning reading uploaded_media.json: {e}")
+    return []
+
+def _save_uploaded_media(items: list[dict[str, Any]]) -> None:
+    try:
+        with open(UPLOADED_MEDIA_PATH, "w", encoding="utf-8") as f:
+            json.dump(items, f, indent=2)
+    except Exception as e:
+        print(f"[Media] Warning writing uploaded_media.json: {e}")
+
 
 # ══════════════════════════════════════════════════════════════
 # THEMATIC KEYWORD DICTIONARY (10 STORY THEMES)
@@ -62,7 +91,7 @@ def _load_catalog() -> list[dict[str, Any]]:
             with open(CATALOG_PATH, encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, list) and len(data) > 0:
-                    return data
+                    return [item for item in data if item.get("verified")]
     except Exception as e:
         print(f"[Media] Warning: failed to load catalog from {CATALOG_PATH}: {e}")
     return []
@@ -212,25 +241,25 @@ async def _batch_download_all_videos() -> None:
             target_file = STORAGE_DIR / f"{vid_id}.mp4"
             if not target_file.exists() or target_file.stat().st_size < 1000:
                 try:
-                    # Stream download from open CDN
-                    resp = await client.get(item["url"])
-                    if resp.status_code == 200 and len(resp.content) > 1000:
-                        target_file.write_bytes(resp.content)
-                        cached_ids.add(vid_id)
-                    else:
-                        sample_resp = await client.get("https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4")
-                        if sample_resp.status_code == 200:
-                            target_file.write_bytes(sample_resp.content)
-                            cached_ids.add(vid_id)
+                    resp = await client.get(item.get("downloadUrl", item["url"]))
+                    resp.raise_for_status()
+                    if len(resp.content) < 1000:
+                        raise ValueError("The source returned an empty video")
+                    temporary = target_file.with_suffix(".download.mp4")
+                    temporary.write_bytes(resp.content)
+                    import imageio_ffmpeg
+                    reader = imageio_ffmpeg.read_frames(str(temporary))
+                    try:
+                        next(reader)
+                        next(reader)
+                    finally:
+                        reader.close()
+                    temporary.replace(target_file)
+                    cached_ids.add(vid_id)
                 except Exception as ex:
-                    existing_files = list(STORAGE_DIR.glob("*.mp4"))
-                    if existing_files:
-                        target_file.write_bytes(existing_files[0].read_bytes())
-                        cached_ids.add(vid_id)
-                    else:
-                        errs = DOWNLOAD_STATE.get("errors")
-                        if isinstance(errs, list):
-                            errs.append(f"{vid_id}: {str(ex)}")
+                    errs = DOWNLOAD_STATE.get("errors")
+                    if isinstance(errs, list):
+                        errs.append(f"{vid_id}: source download failed ({type(ex).__name__})")
 
             DOWNLOAD_STATE["localCachedCount"] = len(cached_ids)
             DOWNLOAD_STATE["cachedIds"] = list(cached_ids)
@@ -246,6 +275,118 @@ async def _batch_download_all_videos() -> None:
 # ══════════════════════════════════════════════════════════════
 # API ROUTES
 # ══════════════════════════════════════════════════════════════
+
+@router.post("/upload")
+async def upload_custom_media(
+    file: UploadFile = File(...),
+    _token: Annotated[str, Depends(verify_bearer_token)] = "",
+) -> dict[str, Any]:
+    """Upload custom video (MP4/MOV/WebM/MKV) or image (PNG/JPG/WEBP) from local disk."""
+    import time
+    import uuid
+
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No file provided")
+
+    filename = file.filename
+    ext = Path(filename).suffix.lower()
+    allowed_video = [".mp4", ".mov", ".webm", ".mkv", ".avi"]
+    allowed_image = [".jpg", ".jpeg", ".png", ".webp"]
+
+    if ext not in allowed_video and ext not in allowed_image:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file format '{ext}'. Allowed: MP4, MOV, WebM, MKV, JPG, PNG, WEBP."
+        )
+
+    is_video = ext in allowed_video
+    media_type = "video" if is_video else "image"
+    clean_stem = re.sub(r'[^a-zA-Z0-9_\u0600-\u06FF]', '_', Path(filename).stem)[:35]
+    media_id = f"custom-vid-{uuid.uuid4().hex[:8]}" if is_video else f"custom-img-{uuid.uuid4().hex[:8]}"
+
+    content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    if is_video:
+        import subprocess
+        import imageio_ffmpeg
+        source_path = STORAGE_DIR / f"{media_id}.source{ext}"
+        target_path = STORAGE_DIR / f"{media_id}.mp4"
+        source_path.write_bytes(content)
+        result = await asyncio.to_thread(subprocess.run,
+            [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-i", str(source_path), "-an",
+             "-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p",
+             "-movflags", "+faststart", str(target_path)], capture_output=True)
+        source_path.unlink(missing_ok=True)
+        if result.returncode:
+            target_path.unlink(missing_ok=True)
+            raise HTTPException(422, "This video could not be decoded. Choose a valid MP4, MOV or WebM file.")
+        reader = imageio_ffmpeg.read_frames(str(target_path))
+        try:
+            metadata = next(reader)
+        finally:
+            reader.close()
+        await asyncio.to_thread(subprocess.run,
+            [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-i", str(target_path), "-frames:v", "1",
+             "-vf", "scale=480:-2", str(THUMBNAILS_DIR / f"{media_id}.jpg")], capture_output=True)
+        play_url = f"/api/media/local/{media_id}"
+        thumb_url = f"/api/media/thumbnail/{media_id}"
+    else:
+        target_path = SCENES_DIR / f"{media_id}{ext}"
+        target_path.write_bytes(content)
+        play_url = f"/api/media/scene/{media_id}"
+        thumb_url = f"/api/media/scene/{media_id}"
+
+    new_item = {
+        "id": media_id,
+        "title": f"Upload: {clean_stem.replace('_', ' ')}",
+        "type": media_type,
+        "url": play_url,
+        "thumbnailUrl": thumb_url,
+        "theme": "uploaded",
+        "tags": ["uploaded", media_type] + clean_stem.lower().split("_"),
+        "duration": float(metadata.get("duration", 15)) if is_video else 15,
+        "source": "Custom Upload",
+        "aspectRatio": "9:16",
+        "isLocal": True,
+        "localUrl": play_url,
+        "motionEffect": "video-loop" if is_video else "ken-burns",
+        "createdAt": time.time(),
+    }
+
+    existing = _load_uploaded_media()
+    existing.insert(0, new_item)
+    _save_uploaded_media(existing)
+
+    return new_item
+
+
+@router.get("/uploaded")
+async def get_uploaded_media(
+    _token: Annotated[str, Depends(verify_bearer_token)] = "",
+) -> list[dict[str, Any]]:
+    """List all custom uploaded videos and images."""
+    return _load_uploaded_media()
+
+
+@router.delete("/uploaded/{media_id}")
+async def delete_uploaded_media(
+    media_id: str,
+    _token: Annotated[str, Depends(verify_bearer_token)] = "",
+) -> dict[str, str]:
+    """Delete a custom uploaded media item."""
+    items = _load_uploaded_media()
+    items = [it for it in items if it.get("id") != media_id]
+    _save_uploaded_media(items)
+
+    # Also delete files if found
+    for folder in [STORAGE_DIR, SCENES_DIR]:
+        for candidate in folder.glob(f"{media_id}.*"):
+            candidate.unlink(missing_ok=True)
+
+    return {"status": "ok", "deleted_id": media_id}
+
 
 @router.get("/curated")
 async def get_curated_media(
@@ -271,13 +412,15 @@ async def search_media(
     theme: str = Query("", description="Theme category filter"),
     _token: Annotated[str, Depends(verify_bearer_token)] = "",
 ) -> list[dict[str, object]]:
-    """Search free royalty-free video loops across 12 themes."""
+    """Search free royalty-free video loops and uploaded media across themes."""
     cached = set(refresh_cached_ids())
     filtered: list[dict[str, object]] = []
     q = query.lower().strip()
 
-    for item in CURATED_MEDIA:
-        if theme and item["theme"] != theme:
+    all_items = _load_uploaded_media() + CURATED_MEDIA
+
+    for item in all_items:
+        if theme and theme != "all" and item.get("theme") != theme:
             continue
         if q:
             tags = item.get("tags")
@@ -290,13 +433,14 @@ async def search_media(
             if not match:
                 continue
         item_copy = dict(item)
-        is_local = item["id"] in cached
+        is_local = item.get("isLocal", False) or item["id"] in cached
         item_copy["isLocal"] = is_local
-        if is_local:
+        if is_local and not item_copy.get("localUrl"):
             item_copy["localUrl"] = f"/api/media/local/{item['id']}"
         filtered.append(item_copy)
 
     return filtered
+
 
 
 @router.post("/auto-match-story")
@@ -306,37 +450,37 @@ async def auto_match_story(
 ) -> list[MatchedSceneVisual]:
     """Intelligently analyzes story scenes and returns an adapted sequence of pure moving video loops."""
     cached = set(refresh_cached_ids())
+    pool = [item for item in CURATED_MEDIA + _load_uploaded_media()
+            if item.get("type") == "video" and item["id"] in cached]
+    if not pool:
+        raise HTTPException(422, "No local moving footage is available. Import videos related to your story.")
     matched_visuals: list[MatchedSceneVisual] = []
-    curated_pool = list(CURATED_MEDIA)
-
-    for idx, scene in enumerate(req.scenes):
-        theme, keywords = extract_thematic_keywords(scene.text)
-
-        matching_items = [m for m in curated_pool if m["theme"] == theme]
-        if not matching_items:
-            matching_items = curated_pool
-
-        # Select distinct video with rotation to eliminate immediate duplicates
-        selected_item = matching_items[idx % len(matching_items)]
-
-        # If local cached version exists, use local URL for instant zero-buffering playback
-        is_local = selected_item["id"] in cached
-        play_url = f"/api/media/local/{selected_item['id']}" if is_local else str(selected_item["url"])
-
-        matched_visuals.append(
-            MatchedSceneVisual(
-                sceneId=scene.id,
-                mediaId=str(selected_item["id"]),
-                title=str(selected_item["title"]),
-                type="video",
-                url=play_url,
-                thumbnailUrl=str(selected_item["thumbnailUrl"]),
-                theme=theme,
-                keywords=keywords,
-                motionEffect="video-loop",
-            )
-        )
-
+    story_context = " ".join([req.storyTitle or ""] + [scene.text for scene in req.scenes]).lower()
+    uses: dict[str, int] = {}
+    for scene in req.scenes:
+        text = scene.text.lower()
+        ranked = []
+        for item in pool:
+            tags = [str(tag).lower() for tag in item.get("tags", [])]
+            tags += re.findall(r"[\w]+", str(item.get("title", "")).lower())
+            tags = [tag for tag in set(tags) if len(tag) > 2 and tag not in {"the", "and", "video", "upload", "custom", "uploaded", "with"}]
+            exact = sum(1 for tag in tags if tag in text)
+            context = sum(1 for tag in tags if tag in story_context)
+            score = exact * 6 + context
+            if score:
+                ranked.append((score - uses.get(item["id"], 0) * 2, item))
+        if not ranked:
+            raise HTTPException(422, "No footage matches this story's subject. Import relevant clips with descriptive filenames; unrelated footage will not be substituted.")
+        ranked.sort(key=lambda pair: pair[0], reverse=True)
+        selected = ranked[0][1]
+        uses[selected["id"]] = uses.get(selected["id"], 0) + 1
+        matched_visuals.append(MatchedSceneVisual(
+            sceneId=scene.id, mediaId=str(selected["id"]), title=str(selected["title"]),
+            type="video", url=f"/api/media/local/{selected['id']}",
+            thumbnailUrl=f"/api/media/thumbnail/{selected['id']}",
+            theme=str(selected.get("theme", "uploaded")), keywords=selected.get("tags", []),
+            motionEffect="video-loop",
+        ))
     return matched_visuals
 
 
@@ -397,9 +541,22 @@ async def serve_local_video(video_id: str, request: Request) -> Response:
                 headers={"Cache-Control": "public, max-age=86400"},
             )
 
-    # 2. Check cached videos
-    target_file = STORAGE_DIR / f"{video_id}.mp4"
-    if not target_file.exists():
+    # 2. Check cached/uploaded videos
+    target_file = None
+    media_type = "video/mp4"
+    for ext in [".mp4", ".webm", ".mov", ".mkv", ".avi"]:
+        cand = STORAGE_DIR / f"{video_id}{ext}"
+        if cand.exists():
+            target_file = cand
+            if ext == ".webm":
+                media_type = "video/webm"
+            elif ext == ".mov":
+                media_type = "video/quicktime"
+            elif ext == ".mkv":
+                media_type = "video/x-matroska"
+            break
+
+    if not target_file or not target_file.exists():
         raise HTTPException(status_code=404, detail="Media not cached locally")
 
     file_size = target_file.stat().st_size
@@ -415,7 +572,7 @@ async def serve_local_video(video_id: str, request: Request) -> Response:
         return StreamingResponse(
             full_iter(),
             status_code=200,
-            media_type="video/mp4",
+            media_type=media_type,
             headers={
                 "Accept-Ranges": "bytes",
                 "Content-Length": str(file_size),
@@ -456,7 +613,7 @@ async def serve_local_video(video_id: str, request: Request) -> Response:
     return StreamingResponse(
         range_iter(),
         status_code=206,
-        media_type="video/mp4",
+        media_type=media_type,
         headers={
             "Accept-Ranges": "bytes",
             "Content-Range": f"bytes {start}-{end}/{file_size}",
@@ -497,99 +654,129 @@ class GenerateSceneRequest(BaseModel):
     aspect_ratio: str = "9:16"
 
 
+class BatchGenerateScenesRequest(BaseModel):
+    prompts: list[str]
+    aspect_ratio: str = "9:16"
+
+
+@router.get("/scenes")
+async def list_generated_scenes(
+    _token: Annotated[str, Depends(verify_bearer_token)],
+) -> list[dict[str, Any]]:
+    """List all locally saved AI-generated scenes, sorted newest first."""
+    import json
+    scenes: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for img_path in sorted(SCENES_DIR.glob("scene-ai-*.*"), key=lambda p: p.stat().st_mtime, reverse=True):
+        if img_path.suffix.lower() not in [".jpg", ".jpeg", ".png", ".webp"]:
+            continue
+        scene_id = img_path.stem
+        if scene_id in seen_ids:
+            continue
+        seen_ids.add(scene_id)
+
+        meta_file = SCENES_DIR / f"{scene_id}.json"
+        title = f"AI Scene {scene_id[-6:]}"
+        prompt = ""
+        created_at = img_path.stat().st_mtime
+        aspect_ratio = "9:16"
+
+        if meta_file.exists():
+            try:
+                meta_data = json.loads(meta_file.read_text(encoding="utf-8"))
+                title = meta_data.get("title", title)
+                prompt = meta_data.get("prompt", "")
+                created_at = meta_data.get("created_at", created_at)
+                aspect_ratio = meta_data.get("aspect_ratio", aspect_ratio)
+            except Exception:
+                pass
+
+        scenes.append({
+            "id": scene_id,
+            "title": title,
+            "prompt": prompt,
+            "type": "image",
+            "url": f"/api/media/scene/{scene_id}",
+            "thumbnailUrl": f"/api/media/scene/{scene_id}",
+            "theme": "ai_generated",
+            "tags": ["ai", "scene", "flux", "custom"],
+            "duration": 10,
+            "source": "FLUX.1 Cinematic",
+            "aspectRatio": aspect_ratio,
+            "createdAt": created_at,
+            "isLocal": True,
+            "localUrl": f"/api/media/scene/{scene_id}",
+        })
+    return scenes
+
+
 @router.post("/generate-scene")
 async def generate_ai_scene(
     payload: GenerateSceneRequest,
     _token: Annotated[str, Depends(verify_bearer_token)],
 ) -> dict[str, Any]:
-    """Generate free high-resolution cinematic story scene using Pollinations.ai FLUX.1.
-    Zero API key, 100% free and instant.
-    """
-    import time
-    import urllib.parse
-    import uuid
+    raise HTTPException(503, "This local setup creates videos from moving footage. Use Build Sequence or import relevant video clips; no local text-to-video model is installed.")
 
-    prompt = payload.prompt.strip()
-    if not prompt:
-        raise HTTPException(status_code=400, detail="Scene prompt is required.")
 
-    is_vertical = payload.aspect_ratio == "9:16"
-    width, height = (720, 1280) if is_vertical else (1280, 720)
-    enhanced_prompt = f"{prompt}, cinematic lighting, photorealistic, 8k resolution, dramatic atmosphere, vertical 9:16 portrait composition"
-
-    seed = uuid.uuid4().int % 1000000
-    scene_id = f"scene-ai-{uuid.uuid4().hex[:8]}"
-    out_file = SCENES_DIR / f"{scene_id}.jpg"
-
-    encoded_prompt = urllib.parse.quote(enhanced_prompt)
-    candidate_urls = [
-        f"https://image.pollinations.ai/prompt/{encoded_prompt}?width={width}&height={height}&model=flux&nologo=true&seed={seed}",
-        f"https://image.pollinations.ai/prompt/{encoded_prompt}?width={width}&height={height}&model=turbo&nologo=true&seed={seed}",
-        f"https://image.pollinations.ai/prompt/{encoded_prompt}?width={width}&height={height}&nologo=true&seed={seed}",
-        f"https://image.pollinations.ai/prompt/{urllib.parse.quote(prompt)}?nologo=true",
-    ]
-
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
-    }
-
-    image_bytes: bytes | None = None
-    async with httpx.AsyncClient(timeout=25.0, headers=headers, follow_redirects=True) as client:
-        for p_url in candidate_urls:
-            try:
-                resp = await client.get(p_url)
-                if resp.status_code == 200 and len(resp.content) > 1000:
-                    image_bytes = resp.content
-                    break
-            except Exception as ex:
-                print(f"[Media] Pollinations fallback from {p_url[:60]}: {ex}")
-                continue
-
-    if not image_bytes:
-        # Guaranteed offline / rate-limit fallback: Render high-contrast cinematic portrait backdrop
-        import io
-        from PIL import Image, ImageDraw, ImageFilter
-        img = Image.new("RGB", (width, height), color=(16, 14, 22))
-        draw = ImageDraw.Draw(img)
-        for y in range(height):
-            ratio = y / height
-            r = int(28 * (1 - ratio) + 8 * ratio)
-            g = int(20 * (1 - ratio) + 6 * ratio)
-            b = int(38 * (1 - ratio) + 12 * ratio)
-            draw.line([(0, y), (width, y)], fill=(r, g, b))
-        glow_center = (width // 2, int(height * 0.45))
-        for radius in range(int(width * 0.75), 0, -12):
-            alpha_val = int(255 * (1 - radius / (width * 0.75)) * 0.35)
-            bbox = [glow_center[0] - radius, glow_center[1] - radius, glow_center[0] + radius, glow_center[1] + radius]
-            draw.ellipse(bbox, fill=(55 + alpha_val // 4, 38 + alpha_val // 5, 20))
-        img = img.filter(ImageFilter.GaussianBlur(15))
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=90)
-        image_bytes = buf.getvalue()
-
-    out_file.write_bytes(image_bytes)
-
-    return {
-        "id": scene_id,
-        "title": prompt[:40],
-        "image_url": f"/api/media/scene/{scene_id}",
-        "aspect_ratio": payload.aspect_ratio,
-        "width": width,
-        "height": height,
-        "created_at": time.time(),
-    }
+@router.post("/generate-scenes-batch")
+async def generate_ai_scenes_batch(
+    payload: BatchGenerateScenesRequest,
+    token: Annotated[str, Depends(verify_bearer_token)],
+) -> list[dict[str, Any]]:
+    """Generate multiple AI scenes in a batch for story scenes."""
+    results: list[dict[str, Any]] = []
+    for prompt in payload.prompts:
+        p_clean = prompt.strip()
+        if not p_clean:
+            continue
+        req = GenerateSceneRequest(prompt=p_clean, aspect_ratio=payload.aspect_ratio)
+        res = await generate_ai_scene(req, token)
+        results.append(res)
+    return results
 
 
 @router.get("/scene/{scene_id}")
 async def serve_generated_scene(scene_id: str) -> Response:
     """Serve a locally cached AI-generated scene image."""
-    target_file = SCENES_DIR / f"{scene_id}.jpg"
-    if target_file.exists():
-        return FileResponse(
-            target_file,
-            media_type="image/jpeg",
-            filename=f"{scene_id}.jpg",
-            headers={"Cache-Control": "public, max-age=86400"},
-        )
-    raise HTTPException(status_code=404, detail="Scene image not found")
+    clean_id = scene_id
+    for ext in [".jpg", ".jpeg", ".png", ".webp"]:
+        if clean_id.lower().endswith(ext):
+            clean_id = clean_id[:-len(ext)]
+            break
+
+    for ext in [".jpg", ".jpeg", ".png", ".webp"]:
+        target = SCENES_DIR / f"{clean_id}{ext}"
+        if target.exists() and target.stat().st_size > 0:
+            media_t = "image/png" if ext == ".png" else "image/jpeg"
+            return FileResponse(
+                target,
+                media_type=media_t,
+                filename=f"{clean_id}{ext}",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+    raise HTTPException(status_code=404, detail="Scene image not found")
+
+
+@router.delete("/scene/{scene_id}")
+async def delete_generated_scene(
+    scene_id: str,
+    _token: Annotated[str, Depends(verify_bearer_token)],
+) -> dict[str, Any]:
+    """Delete an AI-generated scene image and its metadata."""
+    clean_id = scene_id
+    for ext in [".jpg", ".jpeg", ".png", ".webp"]:
+        if clean_id.lower().endswith(ext):
+            clean_id = clean_id[:-len(ext)]
+            break
+
+    deleted = False
+    for ext in [".jpg", ".jpeg", ".png", ".webp", ".json"]:
+        target = SCENES_DIR / f"{clean_id}{ext}"
+        if target.exists():
+            target.unlink(missing_ok=True)
+            deleted = True
+
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Scene not found")
+    return {"status": "ok", "deleted_id": clean_id}

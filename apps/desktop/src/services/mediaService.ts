@@ -8,7 +8,7 @@ import { resolveBackendConnection } from "./api";
 export interface MediaItem {
   id: string;
   title: string;
-  type: "video";
+  type: "video" | "image";
   url: string;
   thumbnailUrl: string;
   theme: string;
@@ -18,6 +18,8 @@ export interface MediaItem {
   aspectRatio: string;
   isLocal?: boolean;
   localUrl?: string;
+  prompt?: string;
+  createdAt?: number;
 }
 
 export interface MatchedSceneVisual {
@@ -152,59 +154,6 @@ export async function triggerDownloadAllVideos(): Promise<boolean> {
 
 import { authFetch } from "./projectService";
 
-const SUBJECT_KEYWORDS: Record<string, string[]> = {
-  love: [
-    "love", "romance", "couple", "heart", "kiss", "wedding", "dating", "valentine", "romantic",
-    "حب", "رومانسية", "عشق", "زفاف", "قلب", "غرام",
-    "amour", "romantique", "couple", "baiser", "mariage"
-  ],
-  food: [
-    "food", "cooking", "kitchen", "eat", "meal", "recipe", "chef", "restaurant", "baking", "spices",
-    "طعام", "طبخ", "مطبخ", "وجبة", "وصفة", "شيف",
-    "cuisine", "repas", "cuisiner", "recette", "chef"
-  ],
-  people: [
-    "people", "person", "human", "crowd", "community", "family", "friends", "portrait", "walking",
-    "شخص", "ناس", "بشر", "أسرة", "مجتمع", "أصدقاء",
-    "gens", "foule", "personne", "famille", "amis"
-  ],
-  war: [
-    "war", "battle", "fight", "military", "soldier", "conflict", "weapon", "army", "smoke",
-    "حرب", "معركة", "جندي", "سلاح", "صراع", "جيش",
-    "guerre", "soldat", "combat", "bataille", "armée"
-  ],
-  study: [
-    "study", "school", "education", "learn", "book", "library", "student", "reading", "notes",
-    "دراسة", "تعلم", "مدرسة", "كتاب", "طالب", "مكتبة", "قراءة",
-    "étude", "école", "livre", "étudiant", "bibliothèque"
-  ],
-  nature: [
-    "nature", "forest", "mountain", "ocean", "sky", "river", "flower", "waterfall", "landscape", "trees",
-    "طبيعة", "غابة", "جبل", "محيط", "سماء", "نهر", "شلال",
-    "nature", "forêt", "montagne", "rivière", "cascade", "arbres"
-  ],
-  games: [
-    "game", "sport", "play", "ball", "competition", "team", "stadium", "football", "soccer", "basketball",
-    "لعبة", "رياضة", "كرة", "مباراة", "فريق", "ملعب", "منافسة",
-    "jeu", "sport", "football", "stade", "équipe", "match"
-  ],
-  fighting: [
-    "fight", "combat", "punch", "kick", "boxing", "martial", "duel", "sparring", "karate",
-    "قتال", "ملاكمة", "مبارزة", "نزاع", "ضرب",
-    "combat", "lutte", "boxe", "karaté", "duel"
-  ],
-  arguing: [
-    "argue", "argument", "debate", "dispute", "conflict", "disagree", "discussion", "meeting", "confrontation",
-    "شجار", "جدال", "خلاف", "نزاع", "نقاش", "مواجهة",
-    "dispute", "débat", "conflit", "discussion"
-  ],
-  eating: [
-    "eat", "eating", "dinner", "lunch", "breakfast", "meal", "restaurant", "burger", "pizza",
-    "أكل", "طعام", "غداء", "عشاء", "وجبة", "مطعم", "فطور",
-    "manger", "dîner", "déjeuner", "repas", "restaurant"
-  ],
-};
-
 /**
  * Intelligently analyze story scenes and auto-match pure dynamic video loops
  * using multi-lingual semantic keyword scoring across all 12 thematic subjects.
@@ -213,102 +162,136 @@ export async function autoMatchStoryVisuals(
   storyTitle: string,
   scenes: { id: string; text: string; speaker?: string }[]
 ): Promise<MatchedSceneVisual[]> {
+  const res = await authFetch("/api/media/auto-match-story", {
+    method: "POST", body: JSON.stringify({ storyTitle, scenes }),
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({}));
+    throw new Error(error.detail || "Could not match local footage. Import relevant video clips.");
+  }
+  return await res.json() as MatchedSceneVisual[];
+}
+
+/**
+ * Fetch all locally generated AI scenes
+ */
+export async function fetchAiScenes(): Promise<MediaItem[]> {
   try {
-    const res = await authFetch("/api/media/auto-match-story", {
-      method: "POST",
-      body: JSON.stringify({
-        storyTitle,
-        scenes,
-      }),
+    const { baseUrl, token } = await resolveBackendConnection();
+    const res = await fetch(`${baseUrl}/api/media/scenes`, {
+      headers: { Authorization: `Bearer ${token}` },
     });
     if (res.ok) {
-      const { baseUrl } = await resolveBackendConnection();
-      const data = (await res.json()) as MatchedSceneVisual[];
+      const data = (await res.json()) as MediaItem[];
       return data.map((item) => {
-        if (item.url.startsWith("/api/media/local/")) {
-          return { ...item, url: `${baseUrl}${item.url}` };
-        }
-        return item;
+        const fullUrl = item.url.startsWith("http") ? item.url : `${baseUrl}${item.url}`;
+        const fullThumb = item.thumbnailUrl.startsWith("http") ? item.thumbnailUrl : `${baseUrl}${item.thumbnailUrl}`;
+        return {
+          ...item,
+          url: fullUrl,
+          thumbnailUrl: fullThumb,
+          type: "image" as const,
+        };
       });
     }
   } catch (err) {
-    console.warn("Auto-match story backend fallback:", err);
+    console.warn("Failed to fetch AI scenes:", err);
+  }
+  return [];
+}
+
+/**
+ * Delete a locally generated AI scene
+ */
+export async function deleteAiScene(sceneId: string): Promise<boolean> {
+  try {
+    const { baseUrl, token } = await resolveBackendConnection();
+    const res = await fetch(`${baseUrl}/api/media/scene/${sceneId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return res.ok;
+  } catch (err) {
+    console.warn("Failed to delete AI scene:", err);
+    return false;
+  }
+}
+
+/**
+ * Upload custom video (MP4/WebM/MOV) or image from local computer
+ */
+export async function uploadCustomMedia(file: File): Promise<MediaItem> {
+  const { baseUrl, token } = await resolveBackendConnection();
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const res = await fetch(`${baseUrl}/api/media/upload`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: formData,
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Upload failed." }));
+    throw new Error(err.detail || `Upload failed (HTTP ${res.status})`);
   }
 
-  // Client-side intelligent semantic auto-match
-  const usedMediaIds = new Set<string>();
+  const item = (await res.json()) as MediaItem;
+  const fullUrl = item.url.startsWith("http") ? item.url : `${baseUrl}${item.url}`;
+  const fullThumb = item.thumbnailUrl.startsWith("http")
+    ? item.thumbnailUrl
+    : `${baseUrl}${item.thumbnailUrl}`;
+  return {
+    ...item,
+    url: fullUrl,
+    thumbnailUrl: fullThumb,
+  };
+}
 
-  return scenes.map((s, idx) => {
-    const textLower = (s.text || "").toLowerCase();
-    const titleLower = (storyTitle || "").toLowerCase();
-    const combined = `${titleLower} ${textLower}`;
-
-    // 1. Calculate scores for all themes
-    const themeScores: Record<string, number> = {};
-    for (const [theme, keywords] of Object.entries(SUBJECT_KEYWORDS)) {
-      let score = 0;
-      for (const kw of keywords) {
-        if (textLower.includes(kw.toLowerCase())) {
-          score += 4;
-        } else if (titleLower.includes(kw.toLowerCase())) {
-          score += 1;
-        }
-      }
-      themeScores[theme] = score;
+/**
+ * Fetch all custom uploaded media
+ */
+export async function fetchUploadedMedia(): Promise<MediaItem[]> {
+  try {
+    const { baseUrl, token } = await resolveBackendConnection();
+    const res = await fetch(`${baseUrl}/api/media/uploaded`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      const data = (await res.json()) as MediaItem[];
+      return data.map((item) => {
+        const fullUrl = item.url.startsWith("http") ? item.url : `${baseUrl}${item.url}`;
+        const fullThumb = item.thumbnailUrl.startsWith("http")
+          ? item.thumbnailUrl
+          : `${baseUrl}${item.thumbnailUrl}`;
+        return {
+          ...item,
+          url: fullUrl,
+          thumbnailUrl: fullThumb,
+        };
+      });
     }
+  } catch (err) {
+    console.warn("Failed to fetch uploaded media:", err);
+  }
+  return [];
+}
 
-    // Find best theme
-    let bestTheme = "desert_epic";
-    let highestThemeScore = -1;
-    for (const [theme, score] of Object.entries(themeScores)) {
-      if (score > highestThemeScore) {
-        highestThemeScore = score;
-        bestTheme = theme;
-      }
-    }
-
-    // If zero matches, rotate themes gracefully
-    if (highestThemeScore <= 0) {
-      const themesList = Object.keys(SUBJECT_KEYWORDS);
-      bestTheme = themesList[idx % themesList.length];
-    }
-
-    // 2. Select best clip within matching theme
-    const themeVideos = FALLBACK_CURATED_MEDIA.filter((m) => m.theme === bestTheme);
-    const candidatePool = themeVideos.length > 0 ? themeVideos : FALLBACK_CURATED_MEDIA;
-
-    let bestMedia = candidatePool[0];
-    let bestClipScore = -1;
-
-    for (const media of candidatePool) {
-      let clipScore = 0;
-      for (const tag of media.tags) {
-        if (combined.includes(tag.toLowerCase())) {
-          clipScore += 3;
-        }
-      }
-      // Prioritize unused clips for dynamic scene variation
-      if (!usedMediaIds.has(media.id)) {
-        clipScore += 2;
-      }
-      if (clipScore > bestClipScore) {
-        bestClipScore = clipScore;
-        bestMedia = media;
-      }
-    }
-
-    usedMediaIds.add(bestMedia.id);
-
-    return {
-      sceneId: s.id,
-      mediaId: bestMedia.id,
-      title: bestMedia.title,
-      type: "video",
-      url: bestMedia.url,
-      thumbnailUrl: bestMedia.thumbnailUrl,
-      theme: bestMedia.theme,
-      keywords: bestMedia.tags,
-      motionEffect: "video-loop",
-    };
-  });
+/**
+ * Delete custom uploaded media
+ */
+export async function deleteUploadedMedia(mediaId: string): Promise<boolean> {
+  try {
+    const { baseUrl, token } = await resolveBackendConnection();
+    const res = await fetch(`${baseUrl}/api/media/uploaded/${mediaId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return res.ok;
+  } catch (err) {
+    console.warn("Failed to delete uploaded media:", err);
+    return false;
+  }
 }

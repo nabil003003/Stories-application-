@@ -29,12 +29,12 @@ export function useAutoSave() {
       story_mode: storyMode,
       synopsis: storySynopsis,
       background_track: backgroundTrack,
-      music_volume: musicVolume,
+      music_volume: musicVolume / 100,
       lines,
       characters,
     };
 
-    const currentJson = JSON.stringify(payload);
+    const currentJson = JSON.stringify({ projectId: activeProjectId, payload });
     if (currentJson === lastSavedJsonRef.current) return;
 
     if (debounceRef.current) {
@@ -47,7 +47,10 @@ export function useAutoSave() {
           await updateExistingProject(activeProjectId, payload);
         } else if (lines.length > 0 && lines.some((l) => l.text.trim())) {
           const created = await createNewProject(payload);
+          if (useStudioStore.getState().activeProjectId !== activeProjectId) return;
           useStudioStore.getState().setActiveProjectId(created.id);
+        } else {
+          return;
         }
         lastSavedJsonRef.current = currentJson;
         const timeStr = new Date().toLocaleTimeString([], {
@@ -61,6 +64,7 @@ export function useAutoSave() {
         }, 3500);
       } catch (err) {
         console.warn("[AutoSave] Failed to save project:", err);
+        setSaveStatusMessage("Save failed. Your local draft is kept. Check the backend and save again.");
       }
     }, 5_000);
 

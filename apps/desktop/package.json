@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:phone": "tsc --noEmit && vite build --mode phone --outDir dist-phone",
+    "build:hosted": "tsc --noEmit && vite build --mode hosted --outDir dist-hosted",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "echo ok"

@@ -45,7 +45,7 @@ export function AuthModal(): React.JSX.Element | null {
       style={{ background: "rgba(0,0,0,0.78)", backdropFilter: "blur(8px)" }}
     >
       <div
-        className="w-full max-w-md p-6 space-y-5 rounded-2xl animate-scale-in"
+        className="w-full max-w-md p-6 space-y-5 rounded-2xl animate-scale-in studio-dialog"
         style={{
           background: "var(--bg-surface)",
           border: "1px solid var(--border-subtle)",

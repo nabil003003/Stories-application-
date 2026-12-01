@@ -7,6 +7,8 @@
     "dev": "tauri dev",
     "dev:frontend": "pnpm --filter desktop dev",
     "build:frontend": "pnpm --filter desktop build",
+    "build:phone": "pnpm --filter desktop build:phone",
+    "build:hosted": "pnpm --filter desktop build:hosted",
     "typecheck": "pnpm -r --if-present typecheck",
     "lint": "pnpm -r --if-present lint"
   },

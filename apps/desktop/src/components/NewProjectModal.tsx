@@ -27,7 +27,7 @@ export function NewProjectModal({ onCreateProject, isCreating, errorMessage }: N
       style={{ background: "rgba(0,0,0,0.75)", backdropFilter: "blur(8px)" }}
     >
       <div
-        className="w-full max-w-md p-6 space-y-5 rounded-2xl animate-scale-in"
+        className="w-full max-w-md p-6 space-y-5 rounded-2xl animate-scale-in studio-dialog"
         style={{
           background: "var(--bg-surface)",
           border: "1px solid var(--border-subtle)",
@@ -41,6 +41,7 @@ export function NewProjectModal({ onCreateProject, isCreating, errorMessage }: N
           </div>
           <button
             type="button"
+            aria-label="Close new project"
             onClick={() => setNewProjectModalOpen(false)}
             className="p-1 rounded-lg transition-colors duration-200 cursor-pointer"
             style={{ color: "var(--fg-muted)" }}
@@ -59,19 +60,19 @@ export function NewProjectModal({ onCreateProject, isCreating, errorMessage }: N
                 type="button"
                 id="new-project-mode-story"
                 onClick={() => setNewProjectMode("story")}
-                className="p-3 rounded-xl text-left transition-all duration-200 cursor-pointer"
+                className="p-2.5 rounded-xl text-left transition-all duration-200 cursor-pointer"
                 style={{
                   background: newProjectMode === "story" ? "var(--green-soft)" : "var(--bg-elevated)",
                   border: newProjectMode === "story" ? "2px solid var(--green)" : "1px solid var(--border-subtle)",
                   color: newProjectMode === "story" ? "var(--green)" : "var(--fg-secondary)",
                 }}
               >
-                <div className="flex items-center space-x-2 font-bold text-[13px]">
-                  <BookOpen className="w-4 h-4" />
-                  <span>Story Narration</span>
+                <div className="flex items-center space-x-1.5 font-bold text-[12px]">
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Text Story</span>
                 </div>
-                <div className="text-[11px] mt-1 text-stone-500">
-                  Solo Story, Lore, Bedtime Tale & Audiobook
+                <div className="text-[10px] mt-1 text-stone-500">
+                  Solo Narration & Tale
                 </div>
               </button>
 
@@ -79,21 +80,22 @@ export function NewProjectModal({ onCreateProject, isCreating, errorMessage }: N
                 type="button"
                 id="new-project-mode-dialogue"
                 onClick={() => setNewProjectMode("dialogue")}
-                className="p-3 rounded-xl text-left transition-all duration-200 cursor-pointer"
+                className="p-2.5 rounded-xl text-left transition-all duration-200 cursor-pointer"
                 style={{
                   background: newProjectMode === "dialogue" ? "var(--gold-soft)" : "var(--bg-elevated)",
                   border: newProjectMode === "dialogue" ? "2px solid var(--gold)" : "1px solid var(--border-subtle)",
                   color: newProjectMode === "dialogue" ? "var(--gold)" : "var(--fg-secondary)",
                 }}
               >
-                <div className="flex items-center space-x-2 font-bold text-[13px]">
-                  <FileText className="w-4 h-4" />
-                  <span>Dramatic Dialogue</span>
+                <div className="flex items-center space-x-1.5 font-bold text-[12px]">
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Dialogue Story</span>
                 </div>
-                <div className="text-[11px] mt-1 text-stone-500">
-                  Multi-Actor Screenplay, Drama & Arguments
+                <div className="text-[10px] mt-1 text-stone-500">
+                  Multi-Actor Screenplay
                 </div>
               </button>
+
             </div>
           </div>
 

@@ -1,0 +1,2 @@
+# Perth imports pkg_resources, which was removed in setuptools 81.
+setuptools==80.9.0

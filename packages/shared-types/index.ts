@@ -3,6 +3,8 @@
  * Automatically synchronized with Backend Pydantic Schemas
  */
 
+export * from "../story-schema/index";
+
 export interface SystemSpecs {
   os: string;
   os_version: string;

@@ -37,3 +37,27 @@ This document lists licenses, authors, sources, and usage terms for all third-pa
 
 ## 4. Audio Asset Library Policy
 Every bundled reference audio clip, music bed, ambience track, and SFX item must include documented `license`, `source_url`, `author`, and `commercial_ok` fields in its manifest. No assets with ambiguous or unverified provenance are permitted in StoryForge Studio.
+
+
+## Additional offline speaker library (2026-10-05)
+
+- **Kokoro v1.0 model and speaker embeddings**: hexgrad, Apache-2.0.
+  Source: https://huggingface.co/hexgrad/Kokoro-82M
+  ONNX export: https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0
+  Commercial use and redistribution are permitted under Apache-2.0 with required notices.
+- **kokoro-onnx 0.4.9**: thewh1teagle, MIT. Runtime license copied from its installed package.
+- **eSpeak NG** (phonemizer dependency): GPL-3.0-or-later; preserve its license and source obligations when distributing binaries.
+- Download provenance, exact sizes, SHA-256 hashes, model license and runtime license are stored
+  in `apps/backend/storage/models/kokoro/manifest.json` and adjacent license files.
+- Exposed speaker IDs: af_heart, af_bella, af_nicole, af_sarah, am_fenrir, am_michael,
+  am_puck, bf_emma, bf_isabella, bm_george, bm_fable, ff_siwis.
+  These are synthetic model speakers, not claims of a particular actor or character's identity.
+
+
+## Arabic synthetic speaker references (2026-10-05)
+
+Heart, Bella, and Michael Arabic variants condition Chatterbox on locally generated
+Kokoro speech, using its Apache-2.0 speaker assets. No person's recording was downloaded
+or cloned. Per-reference provenance and SHA-256 hashes are stored at
+`apps/backend/storage/voice-references/manifest.json`. Chatterbox's existing Perth
+audio watermark remains enabled; missing `pkg_resources` was repaired with setuptools 80.9.0.

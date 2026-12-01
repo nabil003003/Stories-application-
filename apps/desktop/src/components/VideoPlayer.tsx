@@ -3,16 +3,13 @@ import {
   Play,
   Pause,
   ImageIcon,
-  Heart,
-  MessageCircle,
-  Bookmark,
-  Share2,
   Film,
   SkipBack,
   SkipForward,
   Repeat,
 } from "lucide-react";
 import { StoryLine } from "../store/useStudioStore";
+import { MediaItem } from "../services/mediaService";
 
 interface VideoPlayerProps {
   currentPlayingLine: StoryLine;
@@ -25,7 +22,9 @@ interface VideoPlayerProps {
   videoAspectRatio: "16:9" | "9:16";
   selectedVideoId?: string;
   customVideoUrl?: string;
+  allMedia?: MediaItem[];
   isLooping?: boolean;
+  currentWordIndex?: number;
   onTogglePlay: () => void;
   onNextBeat?: () => void;
   onPrevBeat?: () => void;
@@ -35,29 +34,79 @@ interface VideoPlayerProps {
   onOpenMediaExplorer?: (lineId: string) => void;
 }
 
-function sliceIntoDynamicCaptionChunks(text: string, wordsPerFrame: number = 4): string[] {
-  if (!text || !text.trim()) return ["..."];
-  const trimmed = text.trim();
+export interface FluidCaptionPhrase {
+  text: string;
+  words: {
+    word: string;
+    globalIndex: number;
+  }[];
+  startWordIndex: number;
+  endWordIndex: number;
+}
 
-  // Full Sentence Mode (wordsPerFrame >= 999)
-  if (wordsPerFrame >= 999) {
-    const sentenceRegex = /[^.!?؟;\n]+[.!?؟;\n]*/g;
-    const matches = trimmed.match(sentenceRegex);
-    if (matches && matches.length > 0) {
-      const clean = matches.map((m) => m.trim()).filter(Boolean);
-      if (clean.length > 0) return clean;
+export function buildFluidPhrases(fullText: string): FluidCaptionPhrase[] {
+  if (!fullText || !fullText.trim()) {
+    return [{ text: "...", words: [{ word: "...", globalIndex: 0 }], startWordIndex: 0, endWordIndex: 0 }];
+  }
+
+  const rawWords = fullText.trim().split(/\s+/).filter(Boolean);
+  if (rawWords.length <= 6) {
+    return [
+      {
+        text: fullText.trim(),
+        words: rawWords.map((w, idx) => ({ word: w, globalIndex: idx })),
+        startWordIndex: 0,
+        endWordIndex: rawWords.length - 1,
+      },
+    ];
+  }
+
+  // Split into natural, fluid semantic clauses based on punctuation, breath marks and syntax
+  const phrases: FluidCaptionPhrase[] = [];
+  let currentWordList: { word: string; globalIndex: number }[] = [];
+
+  for (let i = 0; i < rawWords.length; i++) {
+    const word = rawWords[i];
+    currentWordList.push({ word, globalIndex: i });
+
+    const hasPunctuationBreak = /[.!?؟،,;؛:…—]/.test(word) || word.endsWith("...") || word.endsWith("..");
+    const isAtNaturalLength = currentWordList.length >= 3;
+    const isMaxBreath = currentWordList.length >= 7;
+
+    if ((hasPunctuationBreak && isAtNaturalLength) || isMaxBreath || i === rawWords.length - 1) {
+      // Don't leave an orphaned 1-2 word clause right at the end if we can group it
+      if (i === rawWords.length - 2 && rawWords[i + 1].length <= 8 && !hasPunctuationBreak) {
+        continue;
+      }
+      const phraseText = currentWordList.map((w) => w.word).join(" ");
+      phrases.push({
+        text: phraseText,
+        words: [...currentWordList],
+        startWordIndex: currentWordList[0].globalIndex,
+        endWordIndex: currentWordList[currentWordList.length - 1].globalIndex,
+      });
+      currentWordList = [];
     }
-    return [trimmed];
   }
 
-  const words = trimmed.split(/\s+/).filter(Boolean);
-  if (words.length <= wordsPerFrame) return [trimmed];
-
-  const chunks: string[] = [];
-  for (let i = 0; i < words.length; i += wordsPerFrame) {
-    chunks.push(words.slice(i, i + wordsPerFrame).join(" "));
+  if (currentWordList.length > 0) {
+    const phraseText = currentWordList.map((w) => w.word).join(" ");
+    phrases.push({
+      text: phraseText,
+      words: currentWordList,
+      startWordIndex: currentWordList[0].globalIndex,
+      endWordIndex: currentWordList[currentWordList.length - 1].globalIndex,
+    });
   }
-  return chunks.length > 0 ? chunks : [trimmed];
+
+  return phrases.length > 0 ? phrases : [
+    {
+      text: fullText.trim(),
+      words: rawWords.map((w, idx) => ({ word: w, globalIndex: idx })),
+      startWordIndex: 0,
+      endWordIndex: rawWords.length - 1,
+    },
+  ];
 }
 
 function formatTime(seconds: number): string {
@@ -72,12 +121,14 @@ export function VideoPlayer({
   isPlaying,
   playbackSeconds,
   captionProgress,
-  wordsPerFrame,
+  wordsPerFrame: _wordsPerFrame,
   subtitleStyle,
   videoAspectRatio,
   selectedVideoId = "vid-desert-01",
   customVideoUrl,
+  allMedia = [],
   isLooping = false,
+  currentWordIndex = -1,
   onTogglePlay,
   onNextBeat,
   onPrevBeat,
@@ -88,30 +139,33 @@ export function VideoPlayer({
 }: VideoPlayerProps): React.JSX.Element {
   const [isDragOver, setIsDragOver] = useState(false);
   const isArabic = currentPlayingLine.language === "ar";
-  const captionChunks = React.useMemo(
-    () => sliceIntoDynamicCaptionChunks(currentPlayingLine.text, wordsPerFrame),
-    [currentPlayingLine.text, wordsPerFrame]
+
+  // Build fluid, natural semantic clauses (no rigid word slicing)
+  const fluidPhrases = React.useMemo(
+    () => buildFluidPhrases(currentPlayingLine.text),
+    [currentPlayingLine.text]
   );
-  const activeChunkIndex = React.useMemo(() => {
-    if (captionChunks.length <= 1) return 0;
-    const progress = Math.max(0, Math.min(0.999, captionProgress));
 
-    const chunkWordCounts = captionChunks.map(
-      (c) => Math.max(1, c.trim().split(/\s+/).filter(Boolean).length)
-    );
-    const totalWords = chunkWordCounts.reduce((a, b) => a + b, 0);
-    const targetWord = progress * totalWords;
+  const activePhraseIndex = React.useMemo(() => {
+    if (fluidPhrases.length <= 1) return 0;
 
-    let accumulated = 0;
-    for (let i = 0; i < chunkWordCounts.length; i++) {
-      accumulated += chunkWordCounts[i];
-      if (targetWord < accumulated) {
-        return i;
+    // Use millisecond-exact word boundary index from Neural TTS if active
+    if (currentWordIndex >= 0) {
+      const foundIdx = fluidPhrases.findIndex(
+        (p) => currentWordIndex >= p.startWordIndex && currentWordIndex <= p.endWordIndex
+      );
+      if (foundIdx >= 0) return foundIdx;
+      if (currentWordIndex > fluidPhrases[fluidPhrases.length - 1].endWordIndex) {
+        return fluidPhrases.length - 1;
       }
     }
-    return captionChunks.length - 1;
-  }, [captionChunks, captionProgress]);
-  const displayedWords = captionChunks[activeChunkIndex] || currentPlayingLine.text;
+
+    // Fallback: use linear progress to determine phrase
+    const progress = Math.max(0, Math.min(0.999, captionProgress));
+    return Math.min(fluidPhrases.length - 1, Math.floor(progress * fluidPhrases.length));
+  }, [fluidPhrases, currentWordIndex, captionProgress]);
+
+  const activePhrase = fluidPhrases[activePhraseIndex] || fluidPhrases[0];
 
   // Compute subtitle styling based on active preset
   let subtitleClasses = "";
@@ -174,17 +228,22 @@ export function VideoPlayer({
   const currentIdx = allLines.findIndex((l) => l.id === currentPlayingLine.id);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  // Resolved media stream URL: Use the line's specific assigned clip, or fallback to selected project clip
-  const activeVideoId = currentPlayingLine.videoId || selectedVideoId || "vid-love-01";
+  // Resolved media stream URL: Prioritize selected timeline clip (for dynamic timeline synchronization), fallback to line clip
+  const activeVideoId = selectedVideoId || currentPlayingLine.videoId || "vid-war-01";
+  const matchedMedia = allMedia.find((m) => m.id === activeVideoId);
   const isImageMedia =
+    matchedMedia?.type === "image" ||
     activeVideoId.startsWith("scene-") ||
+    activeVideoId.startsWith("custom-img-") ||
     activeVideoId.endsWith(".jpg") ||
     activeVideoId.endsWith(".jpeg") ||
     activeVideoId.endsWith(".png") ||
     activeVideoId.endsWith(".webp");
+
   // Use relative URL so request stays same-origin in both dev and Tauri production
   const mediaSrc =
     customVideoUrl ||
+    (matchedMedia?.url) ||
     (isImageMedia ? `/api/media/scene/${activeVideoId}` : `/api/media/local/${activeVideoId}`);
 
   // Keep video playing smoothly
@@ -211,12 +270,13 @@ export function VideoPlayer({
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
+    e.stopPropagation();
     setIsDragOver(false);
     const videoId =
-      e.dataTransfer.getData("text/plain") ||
+      e.dataTransfer.getData("application/x-storyforge-video") ||
       e.dataTransfer.getData("videoId") ||
-      e.dataTransfer.getData("application/x-storyforge-video");
-    if (videoId && onDropVideo) {
+      e.dataTransfer.getData("text/plain");
+    if (videoId && allMedia?.some((item) => item.id === videoId) && onDropVideo) {
       onDropVideo(videoId);
     }
   };
@@ -224,12 +284,13 @@ export function VideoPlayer({
   return (
     <div
       onDragOver={handleDragOver}
+      data-testid="video-preview"
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
       className={`relative w-full overflow-hidden bg-black shadow-2xl flex flex-col justify-between select-none ${
         videoAspectRatio === "16:9"
           ? "aspect-video rounded-2xl border-2 border-stone-800"
-          : "aspect-[9/16] max-h-[710px] max-w-[395px] mx-auto rounded-[36px] border-[5px] border-stone-800 shadow-[0_25px_80px_rgba(0,0,0,0.9)]"
+          : "video-preview-portrait aspect-[9/16] max-h-[710px] max-w-[395px] mx-auto rounded-[36px] border-[5px] border-stone-800 shadow-[0_25px_80px_rgba(0,0,0,0.9)]"
       }`}
       style={{
         boxShadow: isDragOver
@@ -240,7 +301,7 @@ export function VideoPlayer({
     >
       {/* Phone Dynamic Island / Camera Punch-Hole for 9:16 */}
       {videoAspectRatio === "9:16" && (
-        <div className="absolute top-2.5 left-1/2 -translate-x-1/2 w-24 h-4.5 rounded-full bg-black/90 border border-white/10 z-30 flex items-center justify-end px-2 space-x-1 pointer-events-none">
+        <div className="hidden md:flex absolute top-2.5 left-1/2 -translate-x-1/2 w-24 h-4.5 rounded-full bg-black/90 border border-white/10 z-30 items-center justify-end px-2 space-x-1 pointer-events-none">
           <div className="w-1.5 h-1.5 rounded-full bg-emerald-500/90 animate-pulse" />
         </div>
       )}
@@ -255,7 +316,7 @@ export function VideoPlayer({
               Drop Clip to Add to Video
             </div>
             <div className="text-xs font-bold text-amber-200 mt-0.5">
-              Adds clip to timeline & divides narrative time equally
+              Applies this clip to the active shot
             </div>
           </div>
         </div>
@@ -267,8 +328,8 @@ export function VideoPlayer({
           key={mediaSrc}
           src={mediaSrc}
           alt="Scene Artwork"
-          className="absolute inset-0 w-full h-full object-cover transition-all duration-1000 pointer-events-none transform scale-105"
-          style={{ filter: "brightness(0.68) contrast(1.1)" }}
+          className="absolute inset-0 w-full h-full object-cover transition-all duration-1000 pointer-events-none ken-burns-zoom-in"
+
         />
       ) : (
         <video
@@ -280,16 +341,14 @@ export function VideoPlayer({
           muted
           playsInline
           className="absolute inset-0 w-full h-full object-cover transition-all duration-700 pointer-events-none"
-          style={{ filter: "brightness(0.65) contrast(1.1)" }}
+
         />
       )}
 
       {/* Fallback subtle dark gradient in case video is buffering */}
-      <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-transparent to-black/70 pointer-events-none" />
+      <div className="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-black/25 pointer-events-none" />
 
-      {/* Cinematic Vignette & Subtle Film Grain */}
-      <div className="absolute inset-0 pointer-events-none cinematic-vignette opacity-80" />
-      <div className="absolute inset-0 pointer-events-none cinematic-film-grain opacity-30" />
+
 
       {/* Top Header Badge */}
       <div className="relative z-20 p-3 flex items-center justify-between pointer-events-none">
@@ -299,85 +358,68 @@ export function VideoPlayer({
             {videoAspectRatio === "9:16" ? "TikTok / Shorts 9:16" : "Widescreen 16:9"}
           </span>
           <span className="text-stone-400">•</span>
-          <span className="text-emerald-400">Offline Video Active</span>
+          <span className="text-emerald-400">Local Preview</span>
         </div>
       </div>
 
-      {/* TikTok Side Engagement Bar (Visual Framing for 9:16 Vertical Mode) */}
-      {videoAspectRatio === "9:16" && (
-        <div className="absolute right-3 bottom-24 z-20 flex flex-col items-center space-y-4 pointer-events-none opacity-85">
-          <div className="flex flex-col items-center">
-            <div className="w-9 h-9 rounded-full bg-black/50 backdrop-blur-md flex items-center justify-center text-white border border-white/15">
-              <Heart className="w-4 h-4 fill-rose-500 text-rose-500" />
-            </div>
-            <span className="text-[9px] font-bold text-white mt-0.5">84.2K</span>
-          </div>
-          <div className="flex flex-col items-center">
-            <div className="w-9 h-9 rounded-full bg-black/50 backdrop-blur-md flex items-center justify-center text-white border border-white/15">
-              <MessageCircle className="w-4 h-4" />
-            </div>
-            <span className="text-[9px] font-bold text-white mt-0.5">1.4K</span>
-          </div>
-          <div className="flex flex-col items-center">
-            <div className="w-9 h-9 rounded-full bg-black/50 backdrop-blur-md flex items-center justify-center text-white border border-white/15">
-              <Bookmark className="w-4 h-4 text-amber-400 fill-amber-400" />
-            </div>
-            <span className="text-[9px] font-bold text-white mt-0.5">24K</span>
-          </div>
-          <div className="flex flex-col items-center">
-            <div className="w-9 h-9 rounded-full bg-black/50 backdrop-blur-md flex items-center justify-center text-white border border-white/15">
-              <Share2 className="w-4 h-4" />
-            </div>
-            <span className="text-[9px] font-bold text-white mt-0.5">Share</span>
-          </div>
-        </div>
-      )}
-
-      {/* Dynamic Subtitles: In the MIDDLE of the phone as requested */}
+      {/* Dynamic Subtitles: Fluid Semantic Phrasing with Millisecond Real-Time Karaoke Glow */}
       <div
-        className={`relative z-20 px-4 my-auto text-center flex flex-col items-center justify-center pointer-events-none min-h-[100px] ${
+        className={`relative z-20 px-4 my-auto text-center flex flex-col items-center justify-center pointer-events-none min-h-[110px] ${
           videoAspectRatio === "9:16" ? "max-w-[340px] mx-auto" : "max-w-xl mx-auto"
         }`}
       >
         <div
-          key={`${currentPlayingLine.id}-${activeChunkIndex}-${subtitleStyle}`}
+          key={`${currentPlayingLine.id}-${activePhraseIndex}-${subtitleStyle}`}
           dir={isArabic ? "rtl" : "ltr"}
-          className={`leading-tight select-none transition-opacity duration-150 ${
+          className={`leading-relaxed select-none transition-all duration-150 flex flex-wrap items-center justify-center ${
             videoAspectRatio === "9:16" ? "text-xl sm:text-2xl" : "text-xl sm:text-2xl md:text-3xl"
           } ${subtitleClasses}`}
           style={subtitleStyles}
         >
-          {displayedWords}
+          {activePhrase.words.map((wObj, idx) => {
+            const isCurrentSpokenWord = currentWordIndex === wObj.globalIndex;
+            const isPastSpokenWord = currentWordIndex > wObj.globalIndex;
+
+            return (
+              <span
+                key={`${wObj.globalIndex}-${idx}`}
+                className={`inline-block mx-1 transition-all duration-75 ${
+                  isCurrentSpokenWord ? "scale-110 font-black" : "font-bold"
+                }`}
+                style={{
+                  color: isCurrentSpokenWord
+                    ? "#FFE500"
+                    : isPastSpokenWord
+                    ? "#FFFFFF"
+                    : "rgba(255, 255, 255, 0.78)",
+                  textShadow: isCurrentSpokenWord
+                    ? "0 0 16px rgba(255, 229, 0, 0.95), 0 0 30px rgba(245, 158, 11, 0.9), -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000, 2px 2px 0 #000"
+                    : undefined,
+                  transform: isCurrentSpokenWord ? "scale(1.09)" : "scale(1)",
+                  WebkitTextStroke: isCurrentSpokenWord ? "1.2px #000" : undefined,
+                }}
+              >
+                {wObj.word}
+              </span>
+            );
+          })}
         </div>
 
-        {/* Dynamic Frame Pacing Indicator (Stable, zero vibration) */}
-        {captionChunks.length > 1 && (
-          captionChunks.length > 8 ? (
-            <div className="mt-2.5 w-24 h-1 bg-white/20 rounded-full overflow-hidden mx-auto">
+        {/* Fluid Clause Progression Bar */}
+        {fluidPhrases.length > 1 && (
+          <div className="mt-3 flex items-center justify-center space-x-1.5 opacity-90">
+            {fluidPhrases.map((_, i) => (
               <div
-                className="h-full rounded-full transition-all duration-150"
+                key={i}
+                className="h-1 rounded-full transition-all duration-150"
                 style={{
-                  width: `${Math.round(((activeChunkIndex + 1) / captionChunks.length) * 100)}%`,
-                  background: "var(--gold)",
-                  boxShadow: "0 0 6px var(--gold)",
+                  width: i === activePhraseIndex ? "20px" : "6px",
+                  background: i === activePhraseIndex ? "var(--gold)" : "rgba(255,255,255,0.35)",
+                  boxShadow: i === activePhraseIndex ? "0 0 8px var(--gold)" : "none",
                 }}
               />
-            </div>
-          ) : (
-            <div className="mt-2.5 flex items-center justify-center space-x-1.5 opacity-90">
-              {captionChunks.map((_, i) => (
-                <div
-                  key={i}
-                  className="h-1 rounded-full transition-all duration-150"
-                  style={{
-                    width: i === activeChunkIndex ? "18px" : "6px",
-                    background: i === activeChunkIndex ? "var(--gold)" : "rgba(255,255,255,0.4)",
-                    boxShadow: i === activeChunkIndex ? "0 0 8px var(--gold)" : "none",
-                  }}
-                />
-              ))}
-            </div>
-          )
+            ))}
+          </div>
         )}
       </div>
 

@@ -14,3 +14,26 @@ This file tracks verified platform realities, unverified assumptions, licensing 
 | **RSK-006** | Audio Quality | **Stitched Chunk Seam Artifacts**<br>Direct concatenation of chunked TTS creates audible clicks, room-tone jumps, and unnatural pauses. | Medium | Mandatory multi-stage DSP per chunk: silence trim (-45 dBFS), DC offset removal & HPF (70-80 Hz), pre-join peak normalization, explicit pause insertion for punctuation, and 10-20ms crossfading. |
 | **RSK-007** | Security | **Local API Hijacking & Prompt Injection**<br>Local HTTP servers without auth are vulnerable to cross-site requests or malware; story text containing instructions could hijack AI assistant. | High | Random port + 32-byte Bearer token required on all endpoints. Strict whitelist AI operation schema with entity validation; user story text is strictly treated as data, never inserted into assistant system prompts. |
 | **RSK-008** | Packaging | **Bundled Python Sidecar & Native Dependencies**<br>Packaging PyTorch, CUDA runtime, and ONNX Runtime into a zero-prerequisite Windows installer can lead to bloated installer sizes (>3 GB) and DLL path mismatches. | High | Use PyInstaller / Briefcase with selective dependency bundling, dynamic CUDA detection with graceful CPU fallback, and test on clean Windows 11 VM with no Node/Python. |
+
+
+## Voice library follow-up (2026-10-05)
+
+- No verified downloadable Peter Griffin model with clear licensing was installed. Exact character identity is not claimed for any added voice.
+- Kokoro's French voice has less training coverage than its strongest English voices; audition on the intended script. Speech remains synthetic, and subjective naturalness is not guaranteed.
+- Existing full-suite failures remain in media tests and old Edge-TTS mocks; a sandbox temp-directory permission error also affects a project persistence test. The new voice-specific regression tests pass.
+
+
+## Playback and Arabic follow-up (2026-10-05)
+
+- Resolved Chatterbox startup crash: Perth required missing pkg_resources; setuptools 80.9.0 restores the real watermarker.
+- Chatterbox on this CPU can take minutes for fresh text. Auditions are cached, and both voice screens now show actual preparation/playback state and failures.
+- Added Arabic voices use cross-language synthetic references. Regional accent authenticity and perfect pronunciation are not guaranteed; listen to the intended script before export.
+
+## Android phone edition
+
+- Physical-device installation and full MP4 downloads still need verification. A Chromium Android profile covered touch navigation, offline editing, synced saves, cached audio playback, and ranged video responses.
+
+## Hosted Android beta
+
+- The hosted build runs a single render worker. The beta limits scripts to 3,000 characters and allows one active render per account. Measure CPU render time and memory use on the selected server before inviting a larger group.
+- The Linux image build and physical Android installation still require verification on the public host. A local Windows preview uses the same application routes and FFmpeg renderer.

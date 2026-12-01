@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: storyforge-studio-beta
+    runtime: docker
+    plan: 2c-8g
+    healthCheckPath: /healthz
+    disk:
+      name: storyforge-data
+      mountPath: /data
+      sizeGB: 10
+    envVars:
+      - key: STORYFORGE_INVITE_CODE
+        generateValue: true
