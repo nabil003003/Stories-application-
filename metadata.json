@@ -1,0 +1,6 @@
+{
+  "name": "StoryForge Studio",
+  "description": "Create narrated stories and dramatic dialogue scenes with neural AI voices, background soundtracks, and vertical video playback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

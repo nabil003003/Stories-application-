@@ -98,7 +98,7 @@
 - The phone build shares the React editor and uses a separate, paired gateway to the Windows backend. Chrome can install the phone build, and the editor and current draft are available offline after the first successful load.
 - The phone layout includes bottom navigation, touch controls, a compact video preview, and a PC connection indicator. Voice generation, project storage, and rendering run on the paired PC.
 - Verification covered the production build, TypeScript, gateway tests, and a Chromium Pixel 7 profile. The browser check covered pairing, project creation and saves, cached voice playback, video range requests, offline edits, and saving after reconnecting.
-- Follow the Android setup in `README.md` to verify installation and downloads on a physical device.
+- Follow the Android setup in `README.web.md` to verify installation and downloads on a physical device.
 
 ## Hosted Android beta
 
@@ -106,4 +106,4 @@
 - Short stories can render to 720p vertical or landscape MP4 on the server. Renders use the built-in scene or an optional private image and can finish while the browser is closed.
 - Targeted tests cover session protection, account isolation, image validation, background processing, and restricted MP4 downloads. The local browser preview exercises the actual voice and FFmpeg engines.
 - The repository includes a Linux Dockerfile and a Render Blueprint. A live service and a physical Android install require verification after deployment.
-- Open the hosted beta preview from the instructions in `README.md`, create an invited account, save a story, and render it. A ready export should download as an MP4.
+- Open the hosted beta preview from the instructions in `README.web.md`, create an invited account, save a story, and render it. A ready export should download as an MP4.
