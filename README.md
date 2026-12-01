@@ -1,5 +1,7 @@
 # StoryForge Studio (Android)
 
+This repository includes the native Android app and the web and desktop editions. See the [web and desktop guide](README.web.md) for local setup and the [hosted beta](README.web.md#hosted-android-beta).
+
 StoryForge Studio is an Android application built with Kotlin and Jetpack Compose for creating narrated stories, dramatic dialogue scenes, and vertical videos with neural AI voices and pure acoustic background soundtracks.
 
 ## Key Features

@@ -2,6 +2,8 @@
 node_modules/
 .pnpm-store/
 .venv/
+.venv-voices/
+.venv-kokoro/
 env/
 venv/
 
@@ -11,6 +13,8 @@ __pycache__/
 *$py.class
 *.egg-info/
 dist/
+dist-phone/
+dist-hosted/
 build/
 .pytest_cache/
 .mypy_cache/
